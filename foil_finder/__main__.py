@@ -157,18 +157,52 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def percent(v: float) -> str:
+    return "over 99.9%" if v > .999 else "under 0.1%" if v < .001 else f"{v:.1%}"
+
+
+MEANING = """What the numbers mean
+  Sure          first that the card has this foil at all, then that it was cut from this exact spot on it
+  Way round     how the card lies next to our picture of the foil, clockwise. Which way up the foil was made isn't known, so 0 isn't more right than another
+  Likeness      how alike the card's sparkles and the foil's are, from 0 to 1. The artwork hides much of the foil, so even a perfect find stays well
+                below 1. A wrong foil gets about 0.1
+  Runner-up     the likeness of the next best spot. The bigger the gap between the two, the surer the exact spot
+  Above chance  how many times higher the likeness is than a random spot would get. The right foil is usually well above 6x, a wrong one below it
+  Shared        how many of the card's bright spots are on the foil too. More than half are even on a wrong foil, so it isn't used for the answer"""
+
+
+def report(what: str, matches: list) -> str:
+    """The answer in words, and then the numbers behind it. The page's `outcome` tells the same cases apart."""
+    best, foil = matches[0], matches[0].sheet.capitalize()
+    if best.on_foil >= .9:
+        spot = "exact spot found" if best.confidence >= .9 else "exact spot uncertain"
+        said = f"{foil} foil ({percent(best.on_foil)} sure), {spot} ({percent(best.confidence)} sure)"
+    elif best.confidence >= .2:
+        said = f"possibly {foil} foil ({percent(best.on_foil)} sure). A sharper picture may settle it"
+    else:
+        said = "no match with either foil. It may not be a holo, or the picture doesn't show its sparkles well"
+    lines = [f"{what}: {said}"]
+    if best.on_foil >= .9 or best.confidence >= .2:
+        p = best.place
+        lines.append(f"  Best spot: {p.left / 10:.1f} mm across and {p.top / 10:.1f} mm down in the foil's repeating pattern, "
+                     f"way round {p.turn} degrees{', mirrored' if p.mirrored else ''}")
+    lines += [f"  {m.sheet.capitalize():9} likeness {m.score:.2f}, runner-up {m.second:.2f}, above chance {m.stands_out:.1f}x, shared {m.sparkles:.0%}" for m in matches]
+    return "\n".join(lines) + "\n"
+
+
 def main():
     asked = [a for a in sys.argv[1:] if a != "--no-browser"]
     if asked:
+        found = False
         for what in asked:
             try:
                 img = read(Path(what).read_bytes()) if Path(what).is_file() else cv2.cvtColor(cv2.imdecode(np.frombuffer(scan_of(what), np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
-                for m in locate(img, sheets):
-                    p = m.place
-                    print(f"{what:12} {m.sheet:10} {m.confidence:6.1%} {m.verdict:12} this foil {m.on_foil:6.1%}, match {m.score:.2f}, next best {m.second:.2f}, {m.stands_out:4.1f}x chance, sparkles {m.sparkles:4.0%}"
-                          f"  at {p.left / 10:5.1f} mm across, {p.top / 10:5.1f} mm down, turned {p.turn}{', mirrored' if p.mirrored else ''}")
+                print(report(what, locate(img, sheets)))
+                found = True
             except Exception as err:
-                print(f"{what:12} {err}")
+                print(f"{what}: {err}\n")
+        if found:
+            print(MEANING)
         return
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     print(f"Foil finder: http://localhost:{PORT}, and on a phone on the same network http://{address()}:{PORT} (Ctrl+C stops it)")
