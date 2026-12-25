@@ -1,0 +1,16 @@
+{
+ "starlight": {
+  "steps": 4,
+  "brightest": 5,
+  "millimetres": 106.4,
+  "turns": [
+   0,
+   180
+  ]
+ },
+ "cosmos": {
+  "steps": 1,
+  "brightest": 5,
+  "millimetres": 52.6
+ }
+}

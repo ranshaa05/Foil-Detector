@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Foil finder</title>
+<style>
+:root{--bg:#101315;--panel:#191e21;--line:#2b3337;--text:#eef2f3;--muted:#9aa7ad;--go:#3ecf8e;--warn:#f0b849;--bad:#ef6b6b;--pink:#ff4fd0}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,"Segoe UI",sans-serif}
+main{max-width:1180px;margin:0 auto;padding:22px 16px 60px}
+h1{margin:0;font-size:24px}h2{margin:0 0 10px;font-size:16px}
+p{margin:4px 0 0;color:var(--muted)}
+form{display:flex;gap:8px;margin:18px 0 12px;flex-wrap:wrap}
+input[type=search]{flex:1 1 220px;min-width:0;padding:11px 13px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:inherit;font:inherit}
+button,label.file{padding:11px 16px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:inherit;font:600 14px/1.45 inherit;font-family:inherit;cursor:pointer}
+label.main[hidden]{display:none}button.main,label.main{background:var(--go);border-color:var(--go);color:#062417}
+:focus-visible,label.file:focus-within{outline:2px solid var(--go);outline-offset:2px}
+label.file input{position:absolute;opacity:0;width:1px;height:1px}
+#found{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:9px}
+#found button{padding:6px;text-align:left;font-weight:400;font-size:12px;overflow:hidden}
+#found img{display:block;width:100%;aspect-ratio:63/88;border-radius:5px;background:#222}
+#found span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}#found b{display:block;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#said{min-height:24px;margin:10px 0}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin-top:14px}
+.top{display:grid;grid-template-columns:200px minmax(0,1fr);gap:20px;align-items:start}
+.top>img{width:100%;border-radius:9px;display:block}
+.sure{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}.sure strong{font-size:42px;line-height:1.1}.sure span{font-size:18px;font-weight:600}
+.bar{height:9px;margin:10px 0 16px;border-radius:5px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%}
+dl{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:0}
+dl div{padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--bg)}dt{color:var(--muted);font-size:12.5px}dd{margin:1px 0 0;font-size:18px;font-weight:700}dd small{display:block;color:var(--muted);font-size:12px;font-weight:400}
+.pieces{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.pieces figure{margin:0}.pieces img{width:100%;display:block;border-radius:7px}figcaption{margin-top:5px;color:var(--muted);font-size:12.5px}
+canvas.whole{cursor:pointer}.places{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}.places{margin-top:14px}.places .panel:first-child{margin-top:0}.places .pieces{grid-template-columns:repeat(2,minmax(0,1fr))}.places .pieces figure:last-child{grid-column:1/-1}
+canvas{display:block;width:100%;border-radius:8px;background:#000}
+.tabs{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}.tabs button[aria-pressed=true]{border-color:var(--go);color:var(--go)}
+body.over main{outline:3px dashed var(--go);outline-offset:-6px;border-radius:16px}
+@media(max-width:860px){dl{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){.places{grid-template-columns:minmax(0,1fr)}label.file{flex:1 0 40%;text-align:center}.top{grid-template-columns:minmax(0,1fr)}.top>img{max-width:190px}.pieces{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body><main>
+<h1>Foil finder</h1><p>Where on the foil sheet was a Wizards-era holo cut from?</p>
+<form id="form"><input type="search" id="what" placeholder="A Pokémon's name, or a card id such as base1-4" aria-label="Card"><button class="main">Search</button>
+<label class="file main" id="camera" hidden>Take a photo<input type="file" accept="image/*" capture="environment"></label><label class="file">Use a picture<input type="file" accept="image/*"></label></form>
+<div id="said" role="status">You can also drop a photo here: the card is found in it, cropped and straightened.</div>
+<div id="found"></div><div id="result"></div>
+</main>
+<script>
+const $ = s => document.querySelector(s), make = (tag, props = {}, ...inside) => { const n = Object.assign(document.createElement(tag), props); n.append(...inside); return n; };
+const say = (text, bad) => { $('#said').textContent = text; $('#said').style.color = bad ? 'var(--bad)' : 'var(--muted)'; };
+const percent = v => (v > .999 ? 'over 99.9%' : v < .001 ? 'under 0.1%' : `${(v * 100).toFixed(1)}%`), color = v => (v >= .9 ? 'var(--go)' : v >= .2 ? 'var(--warn)' : 'var(--bad)');
+const names = { starlight: 'Starlight', cosmos: 'Cosmos' }, sheets = {};
+let asked = 0;
+async function ask(url, options) {
+  const r = await fetch(url, options), got = await r.json();
+  if (got.error) throw new Error(got.error);
+  return got;
+}
+async function find(name, url, options) { // (a picture has no id)
+  const mine = ++asked;
+  say(`Comparing ${name} with the sheets…`); $('#result').replaceChildren();
+  try { const got = await ask(url, options); if (mine === asked) { say(`Compared in ${got.seconds.toFixed(1)} s on ${got.device}.`); show(name, got, new URLSearchParams(url.split('?')[1]).get('id') || ''); } } catch (err) { if (mine === asked) say(`Couldn't do it: ${err.message}`, true); }
+}
+$('#form').onsubmit = async e => {
+  e.preventDefault();
+  const text = $('#what').value.trim(), mine = ++asked;
+  if (!text) return;
+  $('#found').replaceChildren(); $('#result').replaceChildren();
+  if (/^(base|gym|neo|lc)\w*-\w+$/i.test(text)) return find(text, `/find?id=${encodeURIComponent(text.toLowerCase())}`);
+  say('Searching…');
+  try {
+    const cards = await ask(`/search?name=${encodeURIComponent(text)}`);
+    if (mine !== asked) return;
+    say(cards.length ? 'Pick a holo:' : 'No Wizards-era card has that name.');
+    $('#found').replaceChildren(...cards.map(c => make('button', { type: 'button', title: `${c.name}, ${c.set} #${c.number}`, onclick: () => { $('#found').replaceChildren(); find(`${c.name}, ${c.set} #${c.number}`, `/find?id=${c.id}`); } },
+      make('img', { src: c.image, alt: '', loading: 'lazy' }), make('b', { textContent: c.name }), make('span', { textContent: `${c.set} #${c.number}` }))));
+  } catch (err) { if (mine === asked) say(`Couldn't search: ${err.message}`, true); }
+};
+// A phone's photo is far larger than needed: it's sent at a size that still shows every sparkle
+async function smaller(file) {
+  try {
+    const photo = await createImageBitmap(file, { imageOrientation: 'from-image' }), part = 2400 / Math.max(photo.width, photo.height);
+    if (part >= 1 && file.size < 6e6) return file;
+    const c = Object.assign(document.createElement('canvas'), { width: Math.round(photo.width * Math.min(part, 1)), height: Math.round(photo.height * Math.min(part, 1)) }), d = c.getContext('2d');
+    d.imageSmoothingQuality = 'high'; d.drawImage(photo, 0, 0, c.width, c.height);
+    return await new Promise(done => c.toBlob(b => done(b || file), 'image/jpeg', .93));
+  } catch { return file; } // (the server may still be able to read it)
+}
+async function picture(file, name) {
+  if (!file) return;
+  $('#found').replaceChildren(); $('#result').replaceChildren(); say('Finding the card…');
+  const mine = ++asked, body = await smaller(file);
+  if (mine === asked) find(name || file.name, '/find', { method: 'POST', body });
+}
+for (const input of document.querySelectorAll('label.file input')) input.onchange = e => { picture(e.target.files[0], input.hasAttribute('capture') ? 'Your photo' : ''); e.target.value = ''; };
+// The camera's button is for phones and tablets that have one; a computer is told where to open this on a phone instead
+if (matchMedia('(hover: none) and (pointer: coarse)').matches) {
+  say('Photograph a holo lying flat, with all four edges showing: it is cropped and straightened for you.');
+  const cameras = Promise.resolve(navigator.mediaDevices?.enumerateDevices?.()).catch(() => null); // (a browser only says which there are on a secure address: elsewhere the button just shows)
+  cameras.then(all => { $('#camera').hidden = !!all?.length && !all.some(d => d.kind === 'videoinput'); });
+} else {
+  $('#what').focus({ preventScroll: true });
+  ask('/phone').then(({ address }) => { if (address && !asked) $('#said').append(` To photograph a card, open ${address} on a phone on the same network.`); }).catch(() => {});
+}
+// Another site's link to a card: /?card=base1-4&name=Charizard
+const linked = new URLSearchParams(location.search), card = linked.get('card') || '';
+if (/^[a-z]+\d*-\w+$/i.test(card)) setTimeout(() => { $('#what').value = card; find((linked.get('name') || card).slice(0, 80), `/find?id=${encodeURIComponent(card.toLowerCase())}`); });
+addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('over'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('over'); });
+addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('over'); picture(e.dataTransfer.files[0]); });
+
+const sheetOf = name => sheets[name] ||= new Promise((done, failed) => { const i = new Image(); i.onload = () => done(i); i.onerror = failed; i.src = `/sheet/${name}`; });
+// Where a spot of the foil (its pixels) is on the card, in millimetres from its top left: the card always stands upright, and the foil is turned and flipped to fit
+function onCard(m) {
+  const [o, right, , low] = m.card, a = [(right[0] - o[0]) / 63, (right[1] - o[1]) / 63], b = [(low[0] - o[0]) / 88, (low[1] - o[1]) / 88], d = a[0] * b[1] - b[0] * a[1];
+  const at = (x, y) => [(b[1] * (x - o[0]) - b[0] * (y - o[1])) / d, (a[0] * (y - o[1]) - a[1] * (x - o[0])) / d];
+  return { at, turned: [b[1] / d, -a[1] / d, -b[0] / d, a[0] / d, ...at(0, 0)] };
+}
+// the foil around the card, with the card's outline and its picture's window on it
+async function draw(canvas, m) {
+  const tile = await sheetOf(m.sheet), { at, turned } = onCard(m), wide = 150, high = 106, left = (wide - 63) / 2, top = 9, c = canvas.getContext('2d');
+  canvas.width = wide * 10; canvas.height = high * 10;
+  c.scale(10, 10); c.translate(left, top); // from here on: millimetres from the card's top left
+  c.save(); c.transform(...turned); c.fillStyle = c.createPattern(tile, 'repeat'); c.fillRect(-6000, -6000, 12000, 12000); c.restore();
+  c.fillStyle = 'rgb(16 19 21 / .62)'; c.beginPath(); c.rect(-left, -top, wide, high); c.rect(0, 0, 63, 88); c.fill('evenodd');
+  c.lineWidth = .2; c.strokeStyle = 'rgb(255 255 255 / .35)'; c.beginPath(); // where the tile repeats
+  for (let i = -6; i <= 6; i++) { c.moveTo(...at(i * m.size, -6000)); c.lineTo(...at(i * m.size, 6000)); c.moveTo(...at(-6000, i * m.size)); c.lineTo(...at(6000, i * m.size)); }
+  c.stroke();
+  c.lineWidth = .6; c.strokeStyle = '#3ecf8e'; c.strokeRect(0, 0, 63, 88);
+  const spots = m.window.map(p => at(...p)), xs = spots.map(p => p[0]), ys = spots.map(p => p[1]);
+  c.lineWidth = .4; c.strokeStyle = '#ff4fd0'; c.strokeRect(Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+}
+// ---- The whole printed sheet ----
+// An uncut Unlimited Base Set holo sheet, 26.5 by 39.25 inches (Heritage lot 50039-50456), in millimetres: 10 cards across and 11 down, cut without gaps.
+// The margins were measured on its photo, to about 3 mm. The foil runs to the sheet's edge, and lies differently on every sheet: so the cards'
+// places are fixed, not the foil's. It's drawn as it lay if the card was at the place shown
+const PRINT = { wide: 673, high: 997, left: 18, top: 12, across: 10, down: 11 }, SCALE = 3; // SCALE: canvas pixels to a millimetre
+// Base Set's numbers, row by row (Machamp isn't on it: it came in the starter deck). No other set's sheet has been found whole
+const LAYOUTS = { base1: [[9, 1, 7, 13, 12, 2, 3, 5, 11, 10], [15, 16, 4, 14, 9, 6, 13, 1, 7, 3], [12, 2, 5, 15, 16, 10, 11, 4, 9, 14], [6, 1, 3, 13, 7, 12, 16, 2, 11, 5], [10, 9, 4, 15, 14, 6, 13, 1, 3, 12], [7, 11, 5, 2, 16, 9, 10, 15, 4, 13],
+  [14, 3, 6, 1, 11, 7, 16, 5, 2, 9], [12, 13, 10, 14, 3, 4, 15, 6, 1, 16], [11, 7, 9, 5, 2, 12, 10, 3, 13, 14], [4, 15, 16, 11, 1, 6, 9, 5, 7, 12], [2, 13, 10, 3, 14, 4, 11, 15, 16, 6]] };
+// { known, places: [row, column, x, y] }: where the card was printed, or every place where that isn't known. The first is the one that fits the foil best,
+// if that began at the sheet's corner
+function placesOf(id, m) {
+  const [set, number] = id.split('-'), all = [];
+  for (let row = 0; row < PRINT.down; row++) for (let column = 0; column < PRINT.across; column++) all.push([row, column, PRINT.left + column * 63, PRINT.top + row * 88]);
+  const own = all.filter(([row, column]) => LAYOUTS[set]?.[row][column] === Number(number));
+  const { at } = onCard(m), [x0, y0] = at(0, 0), begins = [];
+  for (let i = -40; i <= 40; i++) for (let j = -40; j <= 40; j++) for (let k = 0; k < m.steps; k++) {
+    const [u, v] = at((i + k / m.steps) * m.size, (j + k / m.steps) * m.size), x = u - 2 * x0, y = v - 2 * y0;
+    if (x > -120 && y > -120 && x < PRINT.wide + 120 && y < PRINT.high + 120) begins.push([x, y]);
+  }
+  const off = ([, , x, y]) => Math.min(...begins.map(([u, v]) => Math.hypot(u - x, v - y)));
+  return { known: own.length > 0, places: (own.length ? own : all).map(p => [off(p), p]).sort(([a], [b]) => a - b).map(([, p]) => p) };
+}
+async function drawWhole(canvas, m, picture, known, places, chosen) {
+  const tile = await sheetOf(m.sheet), scan = new Image(); scan.src = picture; await scan.decode();
+  const { wide, high } = PRINT, [, , X, Y] = places[chosen], { turned } = onCard(m), c = canvas.getContext('2d');
+  canvas.width = wide * SCALE; canvas.height = high * SCALE;
+  c.scale(SCALE, SCALE); c.save(); c.translate(X, Y); c.transform(...turned); c.fillStyle = c.createPattern(tile, 'repeat'); c.fillRect(-14000, -14000, 28000, 28000); c.restore();
+  c.fillStyle = 'rgb(16 19 21 / .5)'; c.fillRect(0, 0, wide, high);
+  const text = (s, x, y, size, color, align = 'center') => { c.font = `700 ${size}px system-ui`; c.textAlign = align; c.textBaseline = 'middle'; c.lineWidth = size / 4; c.lineJoin = 'round'; c.strokeStyle = 'rgb(16 19 21 / .9)'; c.strokeText(s, x, y); c.fillStyle = color; c.fillText(s, x, y); };
+  // rulers: a mark every 50 mm, with its number every 100
+  c.strokeStyle = '#eef2f3'; c.lineWidth = 1; c.beginPath();
+  for (let i = 50; i < wide; i += 50) for (const [y, way] of [[0, 1], [high, -1]]) { c.moveTo(i, y); c.lineTo(i, y + way * (i % 100 ? 6 : 11)); }
+  for (let j = 50; j < high; j += 50) for (const [x, way] of [[0, 1], [wide, -1]]) { c.moveTo(x, j); c.lineTo(x + way * (j % 100 ? 6 : 11), j); }
+  c.stroke();
+  for (let i = 100; i < wide; i += 100) for (const y of [20, high - 20]) text(i, i, y, 15, '#eef2f3');
+  for (let j = 100; j < high; j += 100) { text(j, 15, j, 15, '#eef2f3', 'left'); text(j, wide - 15, j, 15, '#eef2f3', 'right'); }
+  // the cards, and in pink the places this one was printed at
+  c.lineWidth = .8; c.strokeStyle = 'rgb(238 242 243 / .4)'; c.beginPath();
+  for (let i = 0; i <= PRINT.across; i++) { c.moveTo(PRINT.left + i * 63, PRINT.top); c.lineTo(PRINT.left + i * 63, PRINT.top + PRINT.down * 88); }
+  for (let j = 0; j <= PRINT.down; j++) { c.moveTo(PRINT.left, PRINT.top + j * 88); c.lineTo(PRINT.left + PRINT.across * 63, PRINT.top + j * 88); }
+  c.stroke();
+  if (known) { c.lineWidth = 2.5; c.strokeStyle = '#ff4fd0'; c.fillStyle = 'rgb(255 79 208 / .22)'; places.forEach(([, , x, y], i) => { if (i !== chosen) { c.fillRect(x, y, 63, 88); c.strokeRect(x, y, 63, 88); } }); }
+  // the card in its place, with lines from it to the edges and how far in it is
+  c.setLineDash([6, 5]); c.lineWidth = 1.6; c.strokeStyle = '#3ecf8e'; c.beginPath(); c.moveTo(X, 0); c.lineTo(X, Y); c.moveTo(0, Y); c.lineTo(X, Y); c.stroke(); c.setLineDash([]);
+  c.drawImage(scan, X, Y, 63, 88); c.lineWidth = 3; c.strokeStyle = '#3ecf8e'; c.strokeRect(X, Y, 63, 88);
+  if (Y > 60) text(`${Math.round(Y)} mm`, X, Y / 2 + 10, 19, '#3ecf8e');
+  if (X > 90) text(`${Math.round(X)} mm`, X / 2 + 12, Y, 19, '#3ecf8e');
+}
+function show(name, got, id) {
+  const about = make('div'), tabs = make('div', { className: 'tabs' });
+  const pick = m => {
+    [...tabs.children].forEach((b, i) => { b.ariaPressed = String(got.matches[i] === m); });
+    const fact = (label, value, more) => make('div', {}, make('dt', { textContent: label }), make('dd', {}, value, make('small', { textContent: more })));
+    const { known, places } = placesOf(id, m), canvas = make('canvas', { ariaLabel: 'The sheet, with the card outlined on it', role: 'img' }), whole = make('canvas', { className: 'whole', ariaLabel: 'The whole sheet, with the card where its foil is', role: 'img' }), title = make('h2'), sure = make('strong', { textContent: percent(m.confidence) }), bar = make('i');
+    sure.style.color = bar.style.background = color(m.confidence); bar.style.width = `${m.confidence * 100}%`;
+    const pic = (src, text) => make('figure', {}, make('img', { src, alt: text }), make('figcaption', { textContent: text }));
+    about.replaceChildren(
+      make('div', { className: 'panel top' }, make('img', { src: got.card, alt: name, title: 'The card, as it was cut out' }), make('div', {}, make('h2', { textContent: `${name}: ${names[m.sheet] || m.sheet} foil` }),
+        make('div', { className: 'sure' }, sure, make('span', { textContent: m.onFoil > .9 && m.confidence < .9 ? `${names[m.sheet] || m.sheet} for certain, the exact place less so` : { certain: 'Certain', 'very likely': 'Very likely', likely: 'Likely', unsure: 'Not sure', 'no match': 'No match' }[m.verdict] })), make('div', { className: 'bar' }, bar),
+        make('dl', {}, fact('Has this foil', percent(m.onFoil), 'at any place on the sheet'), fact('Match', m.match.toFixed(2), '1 is identical, 0 is nothing alike'), fact('Next best place', m.second.toFixed(2), `${m.match > m.second ? (m.match / Math.max(m.second, .01)).toFixed(1) : '1.0'}× behind`),
+          fact('Stands out', `${m.standsOut.toFixed(1)}×`, 'the usual chance likeness'), fact('Sparkles that line up', `${Math.round(m.sparkles * 100)}%`, "of the picture window's bright spots"),
+          fact('Place', `${m.left.toFixed(1)} × ${m.top.toFixed(1)} mm`, 'from the left and top of the tile'), fact('Lies', `${m.turn}°${m.mirrored ? ', mirrored' : ''}`, m.mirrored ? "turned clockwise; the foil's other side shows" : 'turned clockwise'), fact('Size', `${(100 / m.wide).toFixed(1)}% × ${(100 / m.high).toFixed(1)}%`, "the picture's print, next to a real card's")))),
+      make('div', { className: 'places' }, make('div', { className: 'panel' }, title, whole, make('p', { textContent: known ? `An uncut Base Set sheet (Unlimited, 673 by 997 mm), with millimetres along its edges. This card was printed at ${places.length} of its 110 places: the green one and the pink ones. The foil lay differently on every sheet, so it can't tell which of them it was. The green one fits best if the foil began at the sheet's corner. Click another to put the card there; the foil is drawn as it would then have lain.` : `A printed sheet (673 by 997 mm, 110 cards), with millimetres along its edges. It isn't known where ${id ? 'this card was' : 'the card in your picture was'} on it, and the foil can't tell for certain. It's shown at the place that fits best if the foil began at the sheet's corner. Click another to put the card there; the foil is drawn as it would then have lain.` })),
+        make('div', {}, make('div', { className: 'panel' }, make('h2', { textContent: 'Up close, on the foil' }), canvas, make('p', { textContent: `Green: the card. Pink: its picture. Thin lines: where the foil starts repeating.${m.turn || m.mirrored ? ` The card is shown upright: the foil is ${[m.mirrored && 'flipped', m.turn && 'turned'].filter(Boolean).join(' and ')} to fit it.` : ''}` })),
+          make('div', { className: 'panel' }, make('h2', { textContent: 'Side by side' }), make('div', { className: 'pieces' }, pic(got.art, 'The card'), pic(m.piece, 'The same spot on the sheet'), pic(m.overlay, 'One over the other'))))));
+    draw(canvas, m);
+    let chosen = 0;
+    const put = () => {
+      const [row, column, x, y] = places[chosen];
+      title.textContent = `On the whole sheet: ${chosen ? '' : 'best fit, '}row ${row + 1}, column ${column + 1} (${x} mm across, ${y} mm down)`;
+      drawWhole(whole, m, got.card, known, places, chosen);
+    };
+    whole.onclick = e => {
+      const box = whole.getBoundingClientRect(), x = (e.clientX - box.left) / box.width * PRINT.wide, y = (e.clientY - box.top) / box.height * PRINT.high, away = places.map(p => Math.hypot(p[2] + 31.5 - x, p[3] + 44 - y));
+      chosen = away.indexOf(Math.min(...away)); put();
+    };
+    put();
+  };
+  tabs.append(...got.matches.map(m => make('button', { type: 'button', textContent: `${names[m.sheet] || m.sheet}: ${percent(m.confidence)}`, onclick: () => pick(m) })));
+  $('#result').replaceChildren(tabs, about);
+  pick(got.matches[0]);
+}
+</script></body></html>
