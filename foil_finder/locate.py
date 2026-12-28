@@ -1,7 +1,8 @@
 """Finds where on the foil sheet a holo card was cut from.
 
 Wizards-era holos were printed on two foils that weren't made for Pokémon: Starlight (stars and streaks) and Cosmos (dots and discs). Each repeats
-the same small tile over and over, so the sparkles behind a card's Pokémon tell which piece of it the card has. A card's sparkles are compared
+the same small tile over and over, so the sparkles behind a card's Pokémon tell which piece of it the card has. Now and then two pieces of the pattern
+are joined, and it jumps there: then the card's other side is looked up by itself (joints()). A card's sparkles are compared
 with the sheet at every place, all four ways up and mirrored (some sets have the foil's other side showing). The comparing runs on the graphics
 card, through OpenCV's OpenCL (cv2.UMat); on a computer without one the same code runs on the processor.
 
@@ -19,6 +20,11 @@ CARD = (630, 880)  # width, height
 WINDOW = (62, 99, 570, 451)  # the picture on a Wizards card: left, top, right, bottom
 EDGE = 40  # how much of the repeated tile is kept to the left of and above it
 STRETCH = [.985, 1., 1.015]  # scans aren't all cropped the same
+# Where two pieces of the pattern are joined, a card fits the sheet on one side and not on the other. It's looked for in strips of this many pixels, this far
+# apart: less alike than UNLIKE on average on the one side, and more than FITS on the other
+STRIP, APART, UNLIKE, FITS = 48, 12, .14, .27
+# The other side is found if it stands out this much, and lies the same way, moved straight away from the joint: no further along it than this (it always is)
+JOINED, ALONG = 5.5, 12
 
 
 def device() -> str:
@@ -56,6 +62,15 @@ def sparkles(picture: np.ndarray, area: np.ndarray | None = None) -> tuple[np.nd
     return cv2.GaussianBlur(z, (0, 0), .8) * ok, ok.astype(np.float32)
 
 
+def evened(z: np.ndarray, ok: np.ndarray) -> np.ndarray:
+    """Sparkles, as strong everywhere: how much each spot is above those just around it, by how much those differ. Without this a drawing's many hard
+    edges, or a glare, count for far more than the foil around them."""
+    near = lambda x: cv2.GaussianBlur(x.astype(np.float32), (0, 0), 7)
+    n = np.maximum(near(ok), 1e-3)
+    usual = near(z * ok) / n
+    return (np.clip((z - usual) / np.sqrt(np.maximum(near((z - usual) ** 2 * ok) / n, .05)), -9, 9) * ok).astype(np.float32)
+
+
 @dataclass
 class Sheet:
     """picture repeats every `size` pixels both ways, and also `steps` times on the way: each time size/steps down and size/steps across."""
@@ -66,6 +81,7 @@ class Sheet:
     turns: tuple = (0, 90, 180, 270)  # how cards can lie on it: Starlight's streaks always run across the card
     _spectra: tuple = field(default=None, repr=False)
     _wide: cv2.UMat = field(default=None, repr=False)
+    _even: "Sheet" = field(default=None, repr=False)
 
     @property
     def size(self) -> int:
@@ -75,6 +91,13 @@ class Sheet:
     def n(self) -> int:
         """The search's tile: about half size, and a size the graphics card is quick with."""
         return cv2.getOptimalDFTSize(self.size // 2)
+
+    def evened(self) -> "Sheet":
+        """The same sheet, for a card's evened() sparkles."""
+        if self._even is None:
+            n, three = self.size, np.tile(self.picture.astype(np.float32), (3, 3))  # (as it repeats)
+            self._even = Sheet(self.name, evened(three, np.ones_like(three))[n:2 * n, n:2 * n].copy(), self.known, self.steps, self.turns)
+        return self._even
 
     def spectra(self):
         if self._spectra is None:
@@ -91,8 +114,13 @@ class Sheet:
             self._wide = cv2.UMat(np.ascontiguousarray(self.picture[np.ix_(at, at)], np.float32))
         return self._wide
 
-    def piece(self, place: "Place", what: np.ndarray | None = None) -> np.ndarray:
-        """The piece of the sheet at a place, as it lies on the card."""
+    def piece(self, place: "Place", what: np.ndarray | None = None, joints=()) -> np.ndarray:
+        """The piece of the sheet at a place, as it lies on the card. joints: those the card has (Match.joints)."""
+        if joints:
+            out = self.piece(place, what)
+            for joint in joints:
+                out[joint.side] = self.piece(joint.place, what)[joint.side]
+            return out
         src = self.picture if what is None else what
         x, y = np.meshgrid(np.arange(CARD[0], dtype=np.float32), np.arange(CARD[1], dtype=np.float32))
         sx, sy = place.to_sheet(x, y)
@@ -119,6 +147,21 @@ class Place:
 
 
 @dataclass
+class Joint:
+    """Where two pieces of the pattern are joined on a card."""
+    down: bool  # it runs down the card, or else across it
+    at: int  # how far from the card's left, or top
+    after: bool  # it's the side to the right of it, or below it, that isn't where the rest of the card is, but at:
+    place: Place
+    jump: float  # how far the pattern jumps, in millimetres
+
+    @property
+    def side(self) -> tuple[slice, slice]:
+        side = slice(self.at, None) if self.after else slice(None, self.at)
+        return (slice(None), side) if self.down else (side, slice(None))
+
+
+@dataclass
 class Match:
     sheet: str
     place: Place
@@ -126,6 +169,7 @@ class Match:
     second: float  # the best of any other place on this sheet
     stands_out: float  # how many times the usual chance likeness it is above it
     sparkles: float = 0.  # the share of the card's sparkles that are on the sheet there
+    joints: tuple = ()  # each Joint on the card
 
     @property
     def on_foil(self) -> float:
@@ -239,6 +283,70 @@ def refine(z: np.ndarray, ok: np.ndarray, sheet: Sheet, m: Match) -> Match:
     return Match(m.sheet, at, m.score * up, m.second * up, m.stands_out, hit)
 
 
+def _jump(a: Place, b: Place, at, sheet: Sheet, down: bool) -> tuple[float, float]:
+    """How far the pattern jumps from a to b across a joint, and along it. at: a spot of the card."""
+    (x, y), (u, v) = a.to_sheet(*at), b.to_sheet(*at)
+    far, best = lambda d: (d + sheet.size / 2) % sheet.size - sheet.size / 2, None
+    for i in range(sheet.steps):  # (where the tile repeats it's the same)
+        d = far(u - x + i * sheet.size / sheet.steps), far(v - y + i * sheet.size / sheet.steps)
+        across, along = d if down == (a.turn in (0, 180)) else d[::-1]
+        if best is None or abs(along) < abs(best[1]) - 3:
+            best = across, along
+    return best
+
+
+def joints(z: np.ndarray, ok: np.ndarray, sheet: Sheet, m: Match, find=search, tune=refine, most=3) -> Match:
+    """The same match, with the joints there are on the card. find, tune: what search() and refine() are done with."""
+    if m.on_foil < .5:
+        return m
+    found, there = [], sheet.piece(m.place)
+    before = ncc(z, there, ok)
+    while len(found) < most:
+        best = None
+        for down in (False, True):
+            strip = lambda a: np.s_[:, a:a + STRIP] if down else np.s_[a:a + STRIP]
+            starts = [a for a in range(0, ok.shape[down] - STRIP, APART) if ok[strip(a)].sum() > 2500]
+            fits = np.array([ncc(z[strip(a)], there[strip(a)], ok[strip(a)]) for a in starts])
+            for i in range(2, len(fits) - 1):
+                one, other = fits[:i].mean(), fits[i:].mean()
+                if min(one, other) < UNLIKE and max(one, other) > FITS and (best is None or abs(one - other) > best[0]):
+                    best = abs(one - other), down, starts[i] + STRIP // 2, bool(one > other)
+        if best is None:
+            break
+        _, down, at, after = best
+        side = Joint(down, at + (10 if after else -10), after, m.place, 0).side
+        its = np.zeros_like(ok)
+        its[side] = ok[side]
+        if its.sum() < 9000:
+            break
+        q = find(z * its, its, sheet)
+        if q.stands_out < JOINED or (q.place.turn, q.place.mirrored) != (m.place.turn, m.place.mirrored):
+            break
+        q = tune(z * its, its, sheet, q)
+        ys, xs = np.nonzero(its)
+        middle = xs.mean(), ys.mean()
+        across, along = _jump(m.place, q.place, middle, sheet, down)
+        its_own = sheet.piece(q.place)
+        if abs(along) > ALONG or abs(across) < 4 or ncc(z, its_own, its) < FITS:
+            break
+        # exactly where: up to there the card is more like the one piece, and from there on more like the other
+        even = lambda p: (p - p[ok > 0].mean()) / max(p[ok > 0].std(), 1e-6)
+        better = (z * (even(its_own) - even(there)) * ok).sum(axis=0 if down else 1)
+        gains = np.append(0, np.cumsum(better)) * (-1 if after else 1)
+        lo, hi = max(at - 2 * STRIP, 0), min(at + 2 * STRIP, len(better))
+        joint = Joint(down, lo + int(gains[lo:hi + 1].argmax()), after, q.place, float(across) / 10)
+        joined = there.copy()
+        joined[joint.side] = its_own[joint.side]
+        if ncc(z, joined, ok) < ncc(z, there, ok) + .02:
+            break
+        found.append(joint)
+        there = joined
+    if not found:
+        return m
+    up = max(ncc(z, there, ok) / max(before, 1e-6), 1)
+    return Match(m.sheet, m.place, min(m.score * up, 1), min(m.second * up, 1), m.stands_out, m.sparkles, tuple(found))
+
+
 def load_sheets() -> list[Sheet]:
     out = []
     for name, about in json.loads((SHEETS / "sheets.json").read_text(encoding="utf-8")).items():
@@ -248,7 +356,31 @@ def load_sheets() -> list[Sheet]:
 
 
 def locate(picture: np.ndarray, sheets: list[Sheet], area: np.ndarray | None = None) -> list[Match]:
-    """The best place on each sheet, the best first."""
+    """The best place on each sheet, the best first. area: where the card's foil is."""
     z, ok = sparkles(picture, area)
-    found = [refine(z, ok, s, search(z, ok, s)) for s in sheets]
-    return sorted(found, key=lambda m: -m.confidence * 10 - m.score)
+    found = sorted((refine(z, ok, s, search(z, ok, s)) for s in sheets), key=lambda m: -m.confidence * 10 - m.score)
+    sheet = next(s for s in sheets if s.name == found[0].sheet)
+    return [joints(evened(z, ok), ok, sheet.evened(), found[0]), *found[1:]]
+
+
+def locate_in(cards: list[tuple[np.ndarray, np.ndarray | None]], sheets: list[Sheet]) -> tuple[list[Match], int]:
+    """The same for a card of which it isn't known where its foil is, only where it may be. cards: its picture and an area, for each of those: the
+    artwork can be in that too. → the matches where the foil is found, and which of cards that is."""
+    best = None
+    for i, (picture, area) in enumerate(cards):
+        z, ok = sparkles(picture, area)
+        even = evened(z, ok)
+        found = [search(even, ok, s.evened()) for s in sheets]
+        top = max(m.stands_out for m in found)
+        if best is None or top > best[0]:
+            best = top, i, found, z, even, ok
+        if max(m.on_foil for m in found) > .99:
+            break
+    _, i, found, z, even, ok = best
+    out = []
+    for s, m in zip(sheets, found):
+        m = joints(even, ok, s.evened(), refine(even, ok, s.evened(), m))
+        bright = (z > 2.5) & (ok > 0)
+        m.sparkles = float((cv2.dilate(s.piece(m.place, joints=m.joints), np.ones((5, 5))) > 1.2)[bright].mean()) if bright.any() else 0.
+        out.append(m)
+    return sorted(out, key=lambda m: -m.confidence * 10 - m.score), i

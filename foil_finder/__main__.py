@@ -4,7 +4,8 @@
     python -m foil_finder base1-4 photo.png    prints it, for TCGdex card ids or pictures of cards (a photo is cropped to the card)
     python -m foil_finder --no-browser         only starts it
 
-Phones on the same network can open it too, to take a photo of a card; it keeps no pictures. Another site can link to a card here (/?card=base1-4),
+Phones on the same network can open it too, to take a photo of a card; it only keeps a picture when
+you press the button for that (in photos/). Another site can link to a card here (/?card=base1-4),
 and ask whether it's running and which sets it knows (/about): see README.md."""
 import base64
 import json
@@ -23,15 +24,25 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from foil_finder.artwork import artwork
 from foil_finder.crop import card_in
-from foil_finder.locate import CARD, WINDOW, device, load_sheets, locate
+from foil_finder.locate import CARD, WINDOW, device, load_sheets, locate_in
 
 PORT = int(os.environ.get("FOIL_FINDER_PORT", "3210"))
 PAGE = Path(__file__).with_name("page.html")
+PHOTOS = Path(__file__).resolve().parent.parent / "photos"  # those kept with the page's button, to see why they fail
 SERIES = {"base1": "base", "base2": "base", "base3": "base", "base4": "base", "base5": "base", "basep": "base", "gym1": "gym", "gym2": "gym",
-          "neo1": "neo", "neo2": "neo", "neo3": "neo", "neo4": "neo", "lc": "lc"}
+          "neo1": "neo", "neo2": "neo", "neo3": "neo", "neo4": "neo", "lc": "lc", "ecard1": "ecard", "ecard2": "ecard", "ecard3": "ecard"}
 SETS = {"base1": "Base Set", "base2": "Jungle", "base3": "Fossil", "base4": "Base Set 2", "base5": "Team Rocket", "basep": "Wizards promos", "gym1": "Gym Heroes",
-        "gym2": "Gym Challenge", "neo1": "Neo Genesis", "neo2": "Neo Discovery", "neo3": "Neo Revelation", "neo4": "Neo Destiny", "lc": "Legendary Collection"}
+        "gym2": "Gym Challenge", "neo1": "Neo Genesis", "neo2": "Neo Discovery", "neo3": "Neo Revelation", "neo4": "Neo Destiny", "lc": "Legendary Collection",
+        "ecard1": "Expedition", "ecard2": "Aquapolis", "ecard3": "Skyridge"}
+# Where a card's foil can be: left, top, right, bottom, and what in it isn't foil
+PLACES = {
+    "picture": (WINDOW, None),
+    "around": ((30, 30, 600, 850), (45, 88, 585, 472)),  # a reverse holo's: the card inside its yellow border, but not its picture with the frame
+    "e-card": ((66, 108, 606, 424), None),  # the picture on Expedition's, Aquapolis' and Skyridge's cards
+    "ex": ((52, 88, 578, 405), None),  # the picture on the EX sets' cards (Ruby & Sapphire to Power Keepers)
+}
 MOST = 30_000_000  # bytes a picture can have
 sheets = load_sheets()
 one_at_a_time = threading.Lock()  # on the graphics card
@@ -73,31 +84,76 @@ def address() -> str:
 
 
 def as_url(img: np.ndarray, kind=".webp") -> str:
-    ok, buf = cv2.imencode(kind, img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_WEBP_QUALITY, 88])
+    ok, buf = cv2.imencode(kind, img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_RGBA2BGRA if img.shape[2] == 4 else cv2.COLOR_RGB2BGR), [cv2.IMWRITE_WEBP_QUALITY, 88])
     return f"data:image/{kind[1:]};base64," + base64.b64encode(buf.tobytes()).decode()
+
+
+PINK = (255, 45, 210)
+FAINT, LIT = .15, .5  # how bright a spot of the foil is where its sparkles begin to show over the card, and where they show fully
 
 
 def shown(a: np.ndarray) -> np.ndarray:
     return (np.clip(a / 4, 0, 1) * 255).astype(np.uint8)
 
 
+def look(img: np.ndarray, scan=False) -> tuple[list, str, np.ndarray]:
+    """→ the best place on each sheet, where on the card the foil is (one of PLACES), and the card. scan: it's surely the right way up. (An e-Card in a
+    photo may not be: which way up a card is, is told by the older cards' frame.)"""
+    tries = []
+    for card in (img,) if scan else (img, img[::-1, ::-1]):
+        for name, (foil, but) in PLACES.items():
+            if card is not img and name != "e-card":
+                continue
+            area = np.zeros(CARD[::-1], np.float32)
+            area[foil[1]:foil[3], foil[0]:foil[2]] = 1
+            if but:
+                area[but[1]:but[3], but[0]:but[2]] = 0
+            tries.append((name, card, area))
+    matches, i = locate_in([(card, area) for _, card, area in tries], sheets)
+    if matches[0].on_foil < .9:
+        i = 0  # (nothing's found: it's shown as it was)
+    return matches, tries[i][0], np.ascontiguousarray(tries[i][1])
+
+
 def find(data: bytes, scan=False) -> dict:
     started = time.time()
     img = cv2.cvtColor(cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB) if scan else read(data)
     with one_at_a_time:
-        matches, (x0, y0, x1, y1) = locate(img, sheets), WINDOW
+        matches, where, img = look(img, scan)
+    (x0, y0, x1, y1), but = PLACES[where]
     card = cv2.resize(img, CARD, interpolation=cv2.INTER_AREA if img.shape[1] > CARD[0] else cv2.INTER_CUBIC)
+    only = artwork(card) if where != "around" else None  # (a reverse holo's foil is around its artwork)
+    rows, columns, its = only or (slice(y0, y1), slice(x0, x1), np.ones((y1 - y0, x1 - x0), np.uint8))
+    cut = lambda a: np.dstack([a[rows, columns] if a.ndim == 3 else cv2.cvtColor(a[rows, columns], cv2.COLOR_GRAY2RGB), np.where(its, 255, 0).astype(np.uint8)])  # (see-through outside the artwork)
     out = []
     for m in matches:
         sheet, p = next(s for s in sheets if s.name == m.sheet), m.place
         w, h = CARD
-        corners = lambda box: [[float(v) for v in p.to_sheet(x, y)] for x, y in ((box[0], box[1]), (box[2], box[1]), (box[2], box[3]), (box[0], box[3]))]
-        piece = shown(sheet.piece(p))[y0:y1, x0:x1]
-        glow = cv2.addWeighted(card[y0:y1, x0:x1], .45, np.dstack([piece, (piece * .25).astype(np.uint8), (piece * .8).astype(np.uint8)]), 1, 0)
+        corners = lambda box, p=p: [[float(v) for v in p.to_sheet(x, y)] for x, y in ((box[0], box[1]), (box[2], box[1]), (box[2], box[3]), (box[0], box[3]))]
+        piece = shown(sheet.piece(p, joints=m.joints))
+        if but:
+            piece[but[1]:but[3], but[0]:but[2]] = 0
+        lit = np.clip((piece[rows, columns] / 255 - FAINT) / (LIT - FAINT), 0, 1) * its
+        glow = np.dstack([np.full(its.shape, v, np.uint8) for v in PINK] + [(lit * 255).astype(np.uint8)])  # only the sparkles: what's dark is see-through
         out.append({"sheet": m.sheet, "confidence": m.confidence, "onFoil": m.on_foil, "verdict": m.verdict, "match": m.score, "second": m.second, "standsOut": m.stands_out,
                     "sparkles": m.sparkles, "left": p.left / 10, "top": p.top / 10, "turn": p.turn, "mirrored": bool(p.mirrored), "wide": p.wide, "high": p.high,
-                    "size": sheet.size, "steps": sheet.steps, "card": corners((0, 0, w - 1, h - 1)), "window": corners((x0, y0, x1, y1)), "piece": as_url(piece), "overlay": as_url(glow)})
-    return {"card": as_url(card), "art": as_url(card[y0:y1, x0:x1]), "matches": out, "seconds": time.time() - started, "device": device()}
+                    "size": sheet.size, "steps": sheet.steps, "card": corners((0, 0, w - 1, h - 1)), "window": corners((x0, y0, x1, y1)),
+                    "joints": [{"down": j.down, "at": j.at / 10, "after": j.after, "jump": abs(j.jump), "left": j.place.left / 10, "top": j.place.top / 10,
+                                "card": corners((0, 0, w - 1, h - 1), j.place)} for j in m.joints], "piece": as_url(cut(piece)), "sparkles_only": as_url(glow)})
+    return {"card": as_url(card), "art": as_url(cut(card)), "matches": out, "where": where, "seconds": time.time() - started, "device": device()}
+
+
+def keep(data: bytes) -> dict:
+    """Saves a photo, as the page's button asks."""
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise ValueError("that isn't a picture I can read")
+    PHOTOS.mkdir(exist_ok=True)
+    name = f"{time.strftime('%Y-%m-%d %H.%M.%S')}-{time.time_ns() % 1000:03}.jpg"
+    if not cv2.imwrite(str(PHOTOS / name), img, [cv2.IMWRITE_JPEG_QUALITY, 97]):
+        raise ValueError("the photo couldn't be written")
+    print(f"Kept {name}", flush=True)
+    return {"name": name}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -147,11 +203,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         size = int(self.headers.get("Content-Length") or 0)
-        if not self.here() or self.path != "/find" or not 0 < size < MOST:
+        if not self.here() or self.path not in ("/find", "/keep") or not 0 < size < MOST:
             self.answer(b"", "text/plain", 403)
             return
         data = self.rfile.read(size)
-        self.reply(lambda: find(data))
+        self.reply(lambda: keep(data) if self.path == "/keep" else find(data))
 
     def log_message(self, *_):
         pass
@@ -165,18 +221,18 @@ MEANING = """What the numbers mean
   Sure          first that the card has this foil at all, then that it was cut from this exact spot on it
   Way round     how the card lies next to our picture of the foil, clockwise. Which way up the foil was made isn't known, so 0 isn't more right than another
   Likeness      how alike the card's sparkles and the foil's are, from 0 to 1. The artwork hides much of the foil, so even a perfect find stays well
-                below 1. A wrong foil gets about 0.1
+                below 1. A wrong foil gets about 0.07
   Runner-up     the likeness of the next best spot. The bigger the gap between the two, the surer the exact spot
   Above chance  how many times higher the likeness is than a random spot would get. The right foil is usually well above 6x, a wrong one below it
   Shared        how many of the card's bright spots are on the foil too. More than half are even on a wrong foil, so it isn't used for the answer"""
 
 
-def report(what: str, matches: list) -> str:
+def report(what: str, matches: list, where: str) -> str:
     """The answer in words, and then the numbers behind it. The page's `outcome` tells the same cases apart."""
     best, foil = matches[0], matches[0].sheet.capitalize()
     if best.on_foil >= .9:
         spot = "exact spot found" if best.confidence >= .9 else "exact spot uncertain"
-        said = f"{foil} foil ({percent(best.on_foil)} sure), {spot} ({percent(best.confidence)} sure)"
+        said = f"{foil} foil ({percent(best.on_foil)} sure){', around the picture (a reverse holo)' if where == 'around' else ''}, {spot} ({percent(best.confidence)} sure)"
     elif best.confidence >= .2:
         said = f"possibly {foil} foil ({percent(best.on_foil)} sure). A sharper picture may settle it"
     else:
@@ -186,6 +242,7 @@ def report(what: str, matches: list) -> str:
         p = best.place
         lines.append(f"  Best spot: {p.left / 10:.1f} mm across and {p.top / 10:.1f} mm down in the foil's repeating pattern, "
                      f"way round {p.turn} degrees{', mirrored' if p.mirrored else ''}")
+        lines += [f"  Joint: the pattern jumps {abs(j.jump):.1f} mm at {j.at / 10:.0f} mm from the card's {'left' if j.down else 'top'}" for j in best.joints]
     lines += [f"  {m.sheet.capitalize():9} likeness {m.score:.2f}, runner-up {m.second:.2f}, above chance {m.stands_out:.1f}x, shared {m.sparkles:.0%}" for m in matches]
     return "\n".join(lines) + "\n"
 
@@ -197,7 +254,7 @@ def main():
         for what in asked:
             try:
                 img = read(Path(what).read_bytes()) if Path(what).is_file() else cv2.cvtColor(cv2.imdecode(np.frombuffer(scan_of(what), np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
-                print(report(what, locate(img, sheets)))
+                print(report(what, *look(img)[:2]))
                 found = True
             except Exception as err:
                 print(f"{what}: {err}\n")

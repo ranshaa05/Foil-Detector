@@ -1,14 +1,15 @@
 """Finds a card in a photo, and gives it cut out, straightened and the right way up.
 
-Rectangles are found by their edges, in several ways. The one that's the card is the one where a Wizards card's picture frame then is where it should
-be, in one of the four ways up: that also rules out a sleeve, the table, or the card's own inner frame. Its sides are then followed closely, as a degree
+Rectangles are found by their edges, in several ways. The one that's the card is the one where the picture's frame then is where it should be
+on a Wizards card or one of the EX sets, in one of the four ways up: that also rules out a sleeve, the table, or the card's own inner frame. Its sides are then followed closely, as a degree
 off would already be a millimetre of foil."""
 import cv2
 import numpy as np
 
 W, H = 630, 880  # as in locate.py
-FRAME = (62, 99, 570, 451)  # the picture on a Wizards card: left, top, right, bottom
+FRAMES = (62, 99, 570, 451), (46, 82, 584, 411)  # the picture on a Wizards card, and on one of the EX sets: left, top, right, bottom
 INSIDE = 26  # the yellow border's width: an outline found around its inside is widened by this
+CROPPED = .04  # if the card's outline is this near to that of a picture with a card's proportions, or nearer (a share of its height), the picture is the card
 LONGEST = 1000  # the size outlines are looked for at
 
 
@@ -81,15 +82,17 @@ def _framed(card: np.ndarray) -> float:
     """How clearly a cut-out card (half size) has the picture's frame where it should be, and nothing like it elsewhere."""
     lab = cv2.GaussianBlur(cv2.cvtColor(card, cv2.COLOR_RGB2LAB), (0, 0), 1).astype(np.float32)
     down, across = np.abs(np.diff(lab, axis=0)).sum(2), np.abs(np.diff(lab, axis=1)).sum(2)
-    l, t, r, b = (v // 2 for v in FRAME)
-    rows, cols = np.median(down[:, l + 20:r - 20], 1), np.median(across[t + 15:b - 15], 0)
-    best = lambda line, at: line[max(at - 5, 0):at + 6].max() / (line.mean() + 1.5)
-    edge = lambda line, n: (best(line, n), best(line, len(line) - n))
+    best, fits = lambda line, at: line[max(at - 5, 0):at + 6].max() / (line.mean() + 1.5), []
+    for l, t, r, b in FRAMES:
+        l, t, r, b = l // 2, t // 2, r // 2, b // 2
+        rows, cols = np.median(down[:, l + 20:r - 20], 1), np.median(across[t + 15:b - 15], 0)
+        fits.append(sum(min(v, 6) for v in (best(rows, t), best(rows, b), best(cols, l), best(cols, r)))
+                    + sum(min(best(cols, at), 3) for at in (INSIDE // 2, len(cols) - INSIDE // 2)) / 2)
     # the yellow border is as wide on every side, and yellow
     hsv = cv2.cvtColor(card, cv2.COLOR_RGB2HSV)
     ring = np.concatenate([hsv[4:9, 20:-20].reshape(-1, 3), hsv[-9:-4, 20:-20].reshape(-1, 3), hsv[20:-20, 4:9].reshape(-1, 3), hsv[20:-20, -9:-4].reshape(-1, 3)])
     yellow = float(((ring[:, 0] > 14) & (ring[:, 0] < 38) & (ring[:, 1] > 70)).mean())
-    return min(best(rows, t), 6) + min(best(rows, b), 6) + min(best(cols, l), 6) + min(best(cols, r), 6) + 5 * yellow + sum(min(v, 3) for v in edge(cols, INSIDE // 2)) / 2
+    return max(fits) + 5 * yellow
 
 
 def _followed(img: np.ndarray, q: np.ndarray, reach: float) -> np.ndarray:
@@ -168,6 +171,9 @@ def card_in(photo: np.ndarray) -> np.ndarray | None:
     score, q = best
     if score < 11:
         return None
+    whole = np.float32([[0, 0], [w, 0], [w, h], [0, h]])
+    if abs(w / h / (W / H) - 1) < .015 and (np.abs(q - whole).max() < CROPPED * h or _framed(_cut(small, whole, .5)) >= score):
+        return photo  # (following its edge could only bend it)
     # once more, closely, at the photo's own size
     big = min(1, 2400 / max(photo.shape[:2]))
     fine = cv2.resize(photo, None, fx=big, fy=big, interpolation=cv2.INTER_AREA) if big < 1 else photo
