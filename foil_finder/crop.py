@@ -2,7 +2,9 @@
 
 Rectangles are found by their edges, in several ways. The one that's the card is the one where the picture's frame then is where it should be
 on a Wizards card or one of the EX sets, in one of the four ways up: that also rules out a sleeve, the table, or the card's own inner frame. Its sides are then followed closely, as a degree
-off would already be a millimetre of foil."""
+off would already be a millimetre of foil. An upside-down card's text can pass for the picture, so which way up it is, is then told from the whole card (upright)."""
+from pathlib import Path
+
 import cv2
 import numpy as np
 
@@ -11,6 +13,8 @@ FRAMES = (62, 99, 570, 451), (46, 82, 584, 411)  # the picture on a Wizards card
 INSIDE = 26  # the yellow border's width: an outline found around its inside is widened by this
 CROPPED = .04  # if the card's outline is this near to that of a picture with a card's proportions, or nearer (a share of its height), the picture is the card
 LONGEST = 1000  # the size outlines are looked for at
+WAY_UP = Path(__file__).with_name("way_up.png")  # where cards have more detail than they have upside down: an average of 445 cards' scans, by era
+_eras = None
 
 
 def _ordered(q: np.ndarray) -> np.ndarray:
@@ -142,8 +146,33 @@ def _followed(img: np.ndarray, q: np.ndarray, reach: float) -> np.ndarray:
     return np.float32(corners)
 
 
+def upright(card: np.ndarray) -> bool:
+    """Whether a cut-out card is the right way up: if its detail is more like that of the cards of some era that way than turned around. It was right on
+    all of 167 other cards, also blurred and badly cut."""
+    global _eras
+    w, h = 42, 59
+    if _eras is None:
+        a = cv2.imdecode(np.frombuffer(WAY_UP.read_bytes(), np.uint8), cv2.IMREAD_GRAYSCALE).astype(np.float32) - 128
+        _eras = [np.stack([a[y:y + h, :w], a[y:y + h, w:]]) for y in range(0, len(a), h)]
+        _eras = [e / np.linalg.norm(e) for e in _eras]
+    lab = cv2.GaussianBlur(cv2.cvtColor(cv2.resize(card, (W // 2, H // 2), interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2LAB).astype(np.float32), (0, 0), 1)
+    detail = []
+    for way in ((0, 1), (1, 0)):
+        a = cv2.resize(np.log(np.abs(cv2.Sobel(lab, cv2.CV_32F, *way)).sum(2) + 20), (w, h), interpolation=cv2.INTER_AREA)
+        a -= cv2.GaussianBlur(a, (0, 0), 7)
+        detail.append(np.clip(a / (a.std() + 1e-6), -2.5, 2.5))
+    detail = np.stack(detail)
+    alike = [float(((detail - detail[:, ::-1, ::-1]) * e).sum()) for e in _eras]
+    return max(alike) >= -min(alike)
+
+
 def card_in(photo: np.ndarray) -> np.ndarray | None:
-    """photo: RGB. → the card, 63 by 88 in shape, or None if there isn't one to be seen whole."""
+    """photo: RGB. → the card, 63 by 88 in shape and the right way up, or None if there isn't one to be seen whole."""
+    card = _card_in(photo)
+    return card if card is None or upright(card) else np.ascontiguousarray(card[::-1, ::-1])
+
+
+def _card_in(photo: np.ndarray) -> np.ndarray | None:
     s = min(1, LONGEST / max(photo.shape[:2]))
     small = cv2.resize(photo, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
     h, w = small.shape[:2]

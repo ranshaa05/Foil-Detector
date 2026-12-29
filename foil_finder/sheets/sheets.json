@@ -12,5 +12,37 @@
   "steps": 1,
   "brightest": 5,
   "millimetres": 52.6
+ },
+ "hidden-legends": {
+  "steps": 1,
+  "brightest": 5,
+  "millimetres": 50.8,
+  "again": [
+   4,
+   1
+  ],
+  "within": [
+   54,
+   90,
+   576,
+   403
+  ]
+ },
+ "deoxys": {
+  "steps": 1,
+  "brightest": 5,
+  "millimetres": 78.6,
+  "again": [
+   19,
+   18
+  ],
+  "mirrors": false,
+  "tiny": true,
+  "within": [
+   54,
+   90,
+   576,
+   403
+  ]
  }
 }

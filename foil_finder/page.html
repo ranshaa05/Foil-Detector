@@ -27,7 +27,7 @@ label.file input{position:absolute;opacity:0;width:1px;height:1px}
 .meters{display:grid;grid-template-columns:auto minmax(60px,1fr) auto;gap:10px 14px;align-items:center;margin-top:18px}.meters b{white-space:nowrap}
 .bar{height:9px;border-radius:5px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%}
 h3{margin:0;font-size:17px}h3+p{max-width:80ch}
-.keep{width:100%;margin-bottom:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pieces{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}.pieces figure{margin:0}.pieces img{width:100%;display:block;border-radius:7px}.both{position:relative}.both img+img{position:absolute;inset:0;height:100%}.both:hover img+img{opacity:0}figcaption{margin-top:5px;color:var(--muted);font-size:13.5px}
+.keep{width:100%;margin-bottom:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pieces{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}.pieces figure{margin:0}.pieces img{width:100%;display:block;border-radius:7px}button.both{position:relative;display:block;width:100%;padding:0;border:0;background:none;touch-action:manipulation;-webkit-tap-highlight-color:transparent}.both img{pointer-events:none}.both img+img{position:absolute;inset:0;height:100%}.both[aria-pressed=true] img+img{opacity:0}figcaption{margin-top:5px;color:var(--muted);font-size:13.5px}
 .map{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:20px;align-items:start;margin-top:12px}.map p:first-child{margin-top:0}.map p+p,.map ul+p{margin-top:12px}canvas.whole{cursor:pointer}
 .key{list-style:none;margin:12px 0 0;padding:0}.key li{display:flex;gap:9px;align-items:baseline;margin-top:6px}.key i{flex:none;width:13px;height:13px;border:2px solid;border-radius:3px;transform:translateY(2px)}
 summary{cursor:pointer;font-size:17px;font-weight:700}
@@ -36,12 +36,13 @@ tbody th{width:44%}th small{display:block;margin-top:2px;color:var(--muted);font
 .group th{padding:20px 0 6px;border:0;color:var(--go);font-size:13px}
 canvas{display:block;width:100%;border-radius:8px;background:#000}
 .tabs{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}.tabs button[aria-pressed=true]{border-color:var(--go);color:var(--go)}
+@media(pointer:coarse){input[type=search]{font-size:16px}} /* (an iPhone zooms in on a smaller one, and stays there) */
 body.over main{outline:3px dashed var(--go);outline-offset:-6px;border-radius:16px}
 @media(max-width:640px){.map{grid-template-columns:minmax(0,1fr)}.answer{font-size:24px}.meters{grid-template-columns:1fr auto;grid-auto-flow:dense}.meters .bar{grid-column:1/-1}table,tbody,tr,tbody th,td,td.says{display:block;width:auto}thead{display:none}tr{padding:11px 0;border-top:1px solid var(--line)}.group{padding:14px 0 6px;border:0}th,td,.group th{padding:0;border:0}td{margin-top:4px}td[data-foil]::before{content:attr(data-foil) ': ';color:var(--muted);font-size:13px;font-weight:400}label.file{flex:1 0 40%;text-align:center}.top{grid-template-columns:minmax(0,1fr)}.top>img{max-width:190px}.pieces{grid-template-columns:minmax(0,1fr)}}
 </style>
 </head>
 <body><main>
-<h1>Foil finder</h1><p>Where on the foil sheet was a Wizards-era holo cut from?</p>
+<h1>Foil finder</h1><p>Where on the foil sheet was a holo cut from? For cards from Base Set to Arceus (1999 to 2009).</p>
 <form id="form"><input type="search" id="what" placeholder="A Pokémon's name, or a card id such as base1-4" aria-label="Card"><button class="main">Search</button>
 <label class="file main" id="camera" hidden>Take a photo<input type="file" accept="image/*" capture="environment"></label><label class="file">Use a picture<input type="file" accept="image/*"></label></form>
 <div id="said" role="status">You can also drop a photo here: the card is found in it, cropped and straightened.</div>
@@ -51,7 +52,9 @@ body.over main{outline:3px dashed var(--go);outline-offset:-6px;border-radius:16
 const $ = s => document.querySelector(s), make = (tag, props = {}, ...inside) => { const n = Object.assign(document.createElement(tag), props); n.append(...inside); return n; };
 const say = (text, bad) => { $('#said').textContent = text; $('#said').style.color = bad ? 'var(--bad)' : 'var(--muted)'; };
 const percent = v => (v > .999 ? 'over 99.9%' : v < .001 ? 'under 0.1%' : `${(v * 100).toFixed(1)}%`), color = v => (v >= .9 ? 'var(--go)' : v >= .2 ? 'var(--warn)' : 'var(--bad)');
-const names = { starlight: 'Starlight', cosmos: 'Cosmos' }, looks = { starlight: 'stars and streaks', cosmos: 'dots and discs' }, sheets = {};
+const names = { starlight: 'Starlight', cosmos: 'Cosmos', 'hidden-legends': 'Hidden Legends', deoxys: 'Deoxys' }, sheets = {};
+const looks = { starlight: 'stars and streaks', cosmos: 'dots and discs', 'hidden-legends': 'rows of energy symbols', deoxys: 'small tiles with pinwheels' };
+const touch = matchMedia('(hover: none) and (pointer: coarse)').matches;
 let asked = 0;
 async function ask(url, options) {
   const r = await fetch(url, options), got = await r.json();
@@ -78,12 +81,12 @@ $('#form').onsubmit = async e => {
   const text = $('#what').value.trim(), mine = ++asked;
   if (!text) return;
   $('#found').replaceChildren(); $('#result').replaceChildren();
-  if (/^(base|gym|neo|lc|ecard)\w*-\w+$/i.test(text)) return find(text, `/find?id=${encodeURIComponent(text.toLowerCase())}`);
+  if (/^((base|gym|neo|si|ecard|ex|dp|pl)\w|lc|np)-\w+$/i.test(text)) return find(text, `/find?id=${encodeURIComponent(text.toLowerCase())}`);
   say('Searching…');
   try {
     const cards = await ask(`/search?name=${encodeURIComponent(text)}`);
     if (mine !== asked) return;
-    say(cards.length ? 'Pick a holo:' : 'No Wizards-era card has that name.');
+    say(cards.length ? 'Pick a holo:' : 'No card from Base Set to Arceus has that name.');
     $('#found').replaceChildren(...cards.map(c => make('button', { type: 'button', title: `${c.name}, ${c.set} #${c.number}`, onclick: () => { $('#found').replaceChildren(); find(`${c.name}, ${c.set} #${c.number}`, `/find?id=${c.id}`); } },
       make('img', { src: c.image, alt: '', loading: 'lazy' }), make('b', { textContent: c.name }), make('span', { textContent: `${c.set} #${c.number}` }))));
   } catch (err) { if (mine === asked) say(`Couldn't search: ${err.message}`, true); }
@@ -106,7 +109,7 @@ async function picture(file, name) {
 }
 for (const input of document.querySelectorAll('label.file input')) input.onchange = e => { picture(e.target.files[0], input.hasAttribute('capture') ? 'Your photo' : ''); e.target.value = ''; };
 // The camera's button is for phones and tablets that have one; a computer is told where to open this on a phone instead
-if (matchMedia('(hover: none) and (pointer: coarse)').matches) {
+if (touch) {
   say('Photograph a holo lying flat, with all four edges showing: it is cropped and straightened for you.');
   const cameras = Promise.resolve(navigator.mediaDevices?.enumerateDevices?.()).catch(() => null); // (a browser only says which there are on a secure address: elsewhere the button just shows)
   cameras.then(all => { $('#camera').hidden = !!all?.length && !all.some(d => d.kind === 'videoinput'); });
@@ -201,36 +204,48 @@ async function drawWhole(canvas, m, picture, known, places, chosen) {
 const outcome = m => (m.onFoil >= .9 ? (m.confidence >= .9 ? 'spot' : 'foil') : m.confidence >= .2 ? 'maybe' : 'none');
 function answer(m, id, around) {
   const foil = names[m.sheet] || m.sheet, look = looks[m.sheet] ? ` (${looks[m.sheet]})` : '', where = around ? " It's a reverse holo: its foil is around the picture, not in it." : '';
+  const again = m.repeat ? ` The pattern repeats every ${m.repeat[0]} mm down and ${m.repeat[1]} mm across, so any of those spots looks the same.` : '';
   const retry = id ? "Its scan may not show the sparkles well: try a photo of the card." : 'Try a sharper photo, taken from straight above and without glare.';
   return {
-    spot: [`${foil} foil, exact spot found`, `This card's sparkles line up with one spot on the ${foil} foil${look}. No other spot fits as well.${where}`],
-    foil: [`${foil} foil, exact spot uncertain`, `This card's sparkles are from the ${foil} foil${look}, but another spot on it fits almost as well. The best one is shown below.${where}`],
+    spot: [`${foil} foil, exact spot found`, `This card's sparkles line up with one spot on the ${foil} foil${look}. ${m.repeat ? again.trim() : 'No other spot fits as well.'}${where}`],
+    foil: [`${foil} foil, exact spot uncertain`, `This card's sparkles are from the ${foil} foil${look}, but another spot on it fits almost as well. The best one is shown below.${again}${where}`],
     maybe: [`Possibly ${foil} foil`, `Some of the sparkles line up with the ${foil} foil${look}, but not enough to be sure. ${retry}`],
-    none: ['No match with either foil', `Neither the picture on this card nor what's around it matches the Starlight or the Cosmos foil. ${id ? "The card may not be a holo, or its scan doesn't show the sparkles well: try a photo of the card." : `The card may not be a holo, or the sparkles can't be seen well enough. ${retry}`}`],
+    none: ['No match with any of the foils', `Neither the picture on this card nor what's around it matches a foil I know: ${Object.values(names).join(', ').replace(/, (?=[^,]*$)/, ' or ')}. ${id ? "The card may not be a holo, it may have another foil, or its scan doesn't show the sparkles well: try a photo of the card." : `The card may not be a holo, it may have another foil, or the sparkles can't be seen well enough. ${retry}`}`],
   }[outcome(m)];
 }
 // Next to our picture of the foil: which way up it was made, and which side is its front, isn't known. So no way round is called the right one
 const lies = m => `${m.turn}°${m.mirrored ? ', mirrored' : ''}`;
-// Every number behind the answer: what it measures, what's usual, and what it says about this card. m: the foil shown
+// Every number behind the answer: what it measures, what's usual, and what it says about this card. m: the foil shown. The best of the others is next to it
 function numbers(got, m) {
-  const all = [m, ...got.matches.filter(o => o !== m)], title = o => names[o.sheet] || o.sheet, foil = title(m), none = outcome(m) === 'none', gap = Math.max(0, 1 - m.second / Math.max(m.match, .01));
+  const all = [m, got.matches.filter(o => o !== m).sort((a, b) => b.standsOut - a.standsOut)[0]], title = o => names[o.sheet] || o.sheet, foil = title(m), none = outcome(m) === 'none', gap = Math.max(0, 1 - m.second / Math.max(m.match, .01));
   const row = (label, means, value, says) => make('tr', {}, make('th', { scope: 'row' }, label, make('small', { textContent: means })), ...all.map((o, i) => { const d = make('td', { textContent: value(o), className: i ? 'other' : '' }); d.dataset.foil = title(o); return d; }), make('td', { className: 'says', textContent: says }));
   const group = text => make('tr', { className: 'group' }, make('th', { colSpan: all.length + 2, scope: 'colgroup', textContent: text })), place = f => o => (outcome(o) === 'none' ? '–' : f(o));
-  return make('section', { className: 'panel' }, make('h3', { textContent: 'What the numbers mean' }), make('p', { textContent: `The card is compared with both foils, each at the spot that fits it best.${none ? '' : ` ${foil} is ${outcome(m) === 'maybe' ? 'the one shown here' : 'the answer here'}; the other foil is there to compare with.`}` }),
+  return make('section', { className: 'panel' }, make('h3', { textContent: 'What the numbers mean' }), make('p', { textContent: `The card is compared with ${got.matches.length} foils, each at the spot that fits it best.${none ? ' These two come closest.' : ` ${foil} is ${outcome(m) === 'maybe' ? 'the one shown here' : 'the answer here'}; the next best foil is there to compare with.`}` }),
     make('table', {}, make('thead', {}, make('tr', {}, make('th', { textContent: 'Number' }), ...all.map(o => make('th', { scope: 'col', textContent: title(o) })), make('th', { scope: 'col', textContent: 'For this card' }))), make('tbody', {},
       group('How sure it is'),
-      row('The foil', 'How sure it is that the card has this foil, at any spot on it.', o => percent(o.onFoil), { spot: `It has ${foil} foil.`, foil: `It has ${foil} foil.`, maybe: `It may have ${foil} foil.`, none: "It doesn't seem to have either foil." }[outcome(m)]),
+      row('The foil', 'How sure it is that the card has this foil, at any spot on it.', o => percent(o.onFoil), { spot: `It has ${foil} foil.`, foil: `It has ${foil} foil.`, maybe: `It may have ${foil} foil.`, none: "It doesn't seem to have any of the foils." }[outcome(m)]),
       row('The exact spot', "How sure it is that the card was cut from this very spot on the foil's pattern. It's never higher than the number above.", o => percent(o.confidence), { spot: 'This is the spot.', foil: 'The best guess: another spot is close.', maybe: 'Only a guess.', none: 'No spot fits.' }[outcome(m)]),
       group('What that is based on'),
       row('Likeness', "How alike the card's sparkles and the foil's are, from 0 to 1. The artwork hides much of the foil, so even a perfect find stays well below 1. A wrong foil gets about 0.07.", o => o.match.toFixed(2), none ? 'No better than a wrong foil.' : `About ${(m.match / .07).toFixed(1)} times what a wrong foil gets.`),
       row('Runner-up', 'The likeness of the next best spot on the same foil. The bigger the gap between the two, the surer the exact spot.', o => o.second.toFixed(2), none ? 'Neither spot fits.' : `${Math.round(gap * 100)}% below the best spot: ${gap >= .275 ? 'a clear gap.' : gap >= .1 ? 'some gap, but not a clear one.' : 'too close to be sure.'}`),
       row('Above chance', 'How many times higher the likeness is than a random spot would get. The higher it is, the surer the foil: the right one is usually well above 6×, a wrong one below it.', o => `${o.standsOut.toFixed(1)}×`, m.onFoil >= .9 ? 'Far more than chance.' : m.onFoil >= .2 ? 'On the borderline.' : 'No more than chance.'),
       group('Not used for the answer'),
-      row('Shared sparkles', "How many of the card's bright spots have a sparkle at the same place on the foil. Both foils are full of sparkles, so more than half line up even on a wrong one.", o => `${Math.round(o.sparkles * 100)}%`, "Nice to know, but it can't tell the foils apart by itself."),
+      row('Shared sparkles', "How many of the card's bright spots have a sparkle at the same place on the foil. The foils are full of sparkles, so more than half line up even on a wrong one.", o => `${Math.round(o.sparkles * 100)}%`, "Nice to know, but it can't tell the foils apart by itself."),
       ...(none ? [] : [group('Where and how the card lies'),
         row('Spot on the pattern', "How far the card's piece starts from the left and the top of the foil's pattern, as our picture of it shows it. The pattern repeats over and over.", place(o => `${o.left.toFixed(1)} mm across, ${o.top.toFixed(1)} mm down`), 'Cards with nearly the same numbers here, lying the same way, have the same sparkles.'),
         row('Way round', "How the card lies next to our picture of the foil, in degrees clockwise. Which way up the foil was made, and which side is its front, isn't known: so 0° isn't more right than any other, and neither is mirrored or not.", place(lies), 'Only for comparing with other cards: the same value means they lie the same way round.'),
         row('Picture size', "The width and height of the print in the picture, next to a real card's. It's from how the picture was cropped, not from the card itself.", place(o => `${(100 / o.wide).toFixed(1)}% × ${(100 / o.high).toFixed(1)}%`), '100% is exact. A percent or two off is normal.')]))));
+}
+// The card with the foil's sparkles over it. A mouse hides them while it's on it; a tap (or a key) hides them, and the next one shows them again:
+// a phone has no pointer to move away, so with :hover they'd stay hidden
+function both(card, sparkles) {
+  const b = make('button', { type: 'button', className: 'both', ariaLabel: 'Show the card alone', ariaPressed: 'false' }, make('img', { src: card, alt: 'The card' }), make('img', { src: sparkles, alt: "The foil's sparkles, in pink" }));
+  const alone = on => { b.ariaPressed = String(on); };
+  let mouse = false;
+  b.onpointerenter = e => { mouse = e.pointerType === 'mouse'; if (mouse) alone(true); };
+  b.onpointerleave = e => { if (e.pointerType === 'mouse') { mouse = false; alone(false); } };
+  b.onclick = () => { if (!mouse) alone(b.ariaPressed !== 'true'); };
+  return b;
 }
 function show(name, got, id) {
   const about = make('div'), tabs = make('div', { className: 'tabs' }), possible = got.matches.filter((m, i) => !i || outcome(m) !== 'none');
@@ -246,15 +261,15 @@ function show(name, got, id) {
     const fit = [m.mirrored && 'flipped', m.turn && 'turned'].filter(Boolean).join(' and ');
     about.replaceChildren(top, numbers(got, m),
       make('section', { className: 'panel' }, make('h3', { textContent: 'See the match' }), make('p', { textContent: 'Pick a bright sparkle on the card, then look for it at the same place on the foil. The Pokémon and the artwork hide some of them.' }),
-        make('div', { className: 'pieces' }, pic(got.art, 'The card'), pic(m.piece, `The ${foil} foil at that spot`), make('figure', {}, make('div', { className: 'both' }, make('img', { src: got.art, alt: 'The card' }), make('img', { src: m.sparkles_only, alt: "The foil's sparkles, in pink" })), make('figcaption', { textContent: 'Both together, the foil\'s sparkles in pink. Point at it to see the card alone' })))),
+        make('div', { className: 'pieces' }, pic(got.art, 'The card'), pic(m.piece, `The ${foil} foil at that spot`), make('figure', {}, both(got.art, m.sparkles_only), make('figcaption', { textContent: `Both together, the foil's sparkles in pink. ${touch ? 'Tap it to hide or show them' : 'Point at it to see the card alone'}` })))),
       make('section', { className: 'panel' }, make('h3', { textContent: found === 'spot' ? 'Where it is on the foil' : 'The best spot on the foil' }), make('div', { className: 'map' }, canvas, make('div', {},
         make('p', { textContent: `The foil is one small pattern, repeated over and over. The card's piece starts ${m.left.toFixed(1)} mm across and ${m.top.toFixed(1)} mm down in that pattern.${fit ? ` Our picture of the foil is ${fit} here to fit the card, which is shown upright.` : ''} Which way up the foil was made isn't known.` }),
         ...m.joints.map(j => make('p', { textContent: `Two pieces of the pattern are joined on this card, ${j.at.toFixed(0)} mm from its ${j.down ? 'left' : 'top'}: there it jumps ${j.jump.toFixed(1)} mm. Both sides were found on the foil.` })),
         key(['#3ecf8e', 'The card'], ['#ff4fd0', got.where === 'around' ? "The card inside its border. The foil was compared around the picture" : "The card's picture, where the foil was compared"], ['#7d878b', `Thin lines: where the pattern repeats${m.joints.length ? ', from the card\'s main piece' : ''}`], ...(m.joints.length ? [['#ffc53d', 'Dashed: where two pieces of the pattern are joined']] : []))))),
       make('details', { className: 'panel', open: known }, make('summary', { textContent: known ? 'Where it could have been on the printed sheet' : 'See it on a whole printed sheet (an example)' }), make('div', { className: 'map' }, whole, make('div', {},
-        make('p', { textContent: known ? `Each Base Set sheet had 110 cards, and this one was printed at ${places.length} places on it. The foil lay differently on every sheet, so it can't tell which of the ${places.length} a card came from.` : `Sheets had 110 cards. Where ${id ? 'this card' : 'the card in your picture'} was on its sheet isn't known, and the foil can't tell. This only shows what one place would look like.` }),
+        make('p', { textContent: known ? `Each Base Set sheet had 110 cards, and this one was printed at ${places.length} places on it. The foil lay differently on every sheet, so it can't tell which of the ${places.length} a card came from.` : `This is a sheet like Base Set's, with 110 cards. Where ${id ? 'this card' : 'the card in your picture'} was on its sheet isn't known, and the foil can't tell. This only shows what one place would look like.` }),
         key(['#3ecf8e', 'The card, at the place picked'], ...(known ? [['#ff4fd0', 'The other places it was printed']] : [])), shown,
-        make('p', { textContent: `Click ${known ? 'a pink place' : 'any place'} to move the card there. The numbers along the edges are millimetres; the sheet is 673 by 997 mm.${known ? ' It was measured from an uncut Unlimited sheet.' : ''}` })))));
+        make('p', { textContent: `${touch ? 'Tap' : 'Click'} ${known ? 'a pink place' : 'any place'} to move the card there. The numbers along the edges are millimetres; the sheet is 673 by 997 mm.${known ? ' It was measured from an uncut Unlimited sheet.' : ''}` })))));
     draw(canvas, m);
     let chosen = 0;
     const put = () => {

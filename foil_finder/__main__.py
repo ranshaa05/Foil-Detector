@@ -1,4 +1,4 @@
-"""Foil finder: shows where on the foil sheet a Wizards-era holo card was cut from, and how sure that is.
+"""Foil finder: shows where on the foil sheet a holo card (Base Set to Arceus) was cut from, and how sure that is.
 
     python -m foil_finder                      opens it in the browser
     python -m foil_finder base1-4 photo.png    prints it, for TCGdex card ids or pictures of cards (a photo is cropped to the card)
@@ -15,6 +15,7 @@ import socket
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
@@ -31,17 +32,21 @@ from foil_finder.locate import CARD, WINDOW, device, load_sheets, locate_in
 PORT = int(os.environ.get("FOIL_FINDER_PORT", "3210"))
 PAGE = Path(__file__).with_name("page.html")
 PHOTOS = Path(__file__).resolve().parent.parent / "photos"  # those kept with the page's button, to see why they fail
-SERIES = {"base1": "base", "base2": "base", "base3": "base", "base4": "base", "base5": "base", "basep": "base", "gym1": "gym", "gym2": "gym",
-          "neo1": "neo", "neo2": "neo", "neo3": "neo", "neo4": "neo", "lc": "lc", "ecard1": "ecard", "ecard2": "ecard", "ecard3": "ecard"}
 SETS = {"base1": "Base Set", "base2": "Jungle", "base3": "Fossil", "base4": "Base Set 2", "base5": "Team Rocket", "basep": "Wizards promos", "gym1": "Gym Heroes",
-        "gym2": "Gym Challenge", "neo1": "Neo Genesis", "neo2": "Neo Discovery", "neo3": "Neo Revelation", "neo4": "Neo Destiny", "lc": "Legendary Collection",
-        "ecard1": "Expedition", "ecard2": "Aquapolis", "ecard3": "Skyridge"}
+        "gym2": "Gym Challenge", "neo1": "Neo Genesis", "neo2": "Neo Discovery", "neo3": "Neo Revelation", "neo4": "Neo Destiny", "si1": "Southern Islands",
+        "lc": "Legendary Collection", "ecard1": "Expedition", "ecard2": "Aquapolis", "ecard3": "Skyridge",
+        "ex1": "Ruby & Sapphire", "ex2": "Sandstorm", "ex3": "Dragon", "ex4": "Team Magma vs Team Aqua", "ex5": "Hidden Legends", "ex6": "FireRed & LeafGreen",
+        "ex7": "Team Rocket Returns", "ex8": "Deoxys", "ex9": "Emerald", "ex10": "Unseen Forces", "ex11": "Delta Species", "ex12": "Legend Maker",
+        "ex13": "Holon Phantoms", "ex14": "Crystal Guardians", "ex15": "Dragon Frontiers", "ex16": "Power Keepers", "np": "Nintendo promos",
+        "dp1": "Diamond & Pearl", "dp2": "Mysterious Treasures", "dp3": "Secret Wonders", "dp4": "Great Encounters", "dp5": "Majestic Dawn", "dp6": "Legends Awakened",
+        "dp7": "Stormfront", "dpp": "Diamond & Pearl promos", "pl1": "Platinum", "pl2": "Rising Rivals", "pl3": "Supreme Victors", "pl4": "Arceus"}
+SERIES = {"si1": "neo", "np": "pop"} | {s: re.match("[a-z]+", s)[0] for s in SETS if s not in ("si1", "np", "basep", "dpp")} | {"basep": "base", "dpp": "dp"}  # TCGdex's folder
 # Where a card's foil can be: left, top, right, bottom, and what in it isn't foil
 PLACES = {
     "picture": (WINDOW, None),
     "around": ((30, 30, 600, 850), (45, 88, 585, 472)),  # a reverse holo's: the card inside its yellow border, but not its picture with the frame
     "e-card": ((66, 108, 606, 424), None),  # the picture on Expedition's, Aquapolis' and Skyridge's cards
-    "ex": ((52, 88, 578, 405), None),  # the picture on the EX sets' cards (Ruby & Sapphire to Power Keepers)
+    "ex": ((52, 88, 578, 405), None),  # the picture on the EX sets' cards, and most of it on the Diamond & Pearl to Arceus ones
 }
 MOST = 30_000_000  # bytes a picture can have
 sheets = load_sheets()
@@ -56,8 +61,13 @@ def fetch(url: str) -> bytes:
 def scan_of(card: str) -> bytes:
     name, _, number = card.partition("-")
     if name not in SERIES or not re.fullmatch(r"\w{1,6}", number):
-        raise ValueError(f'"{card}" isn\'t a Wizards-era card id, such as base1-4')
-    return fetch(f"https://assets.tcgdex.net/en/{SERIES[name]}/{name}/{number}/high.webp")
+        raise ValueError(f'"{card}" isn\'t the id of a card from a set I know, such as base1-4')
+    for spelled in dict.fromkeys((number, number.upper(), number.lower())):  # (H1, but 50a)
+        try:
+            return fetch(f"https://assets.tcgdex.net/en/{SERIES[name]}/{name}/{spelled}/high.webp")
+        except urllib.error.HTTPError as err:
+            missing = err
+    raise missing
 
 
 def read(data: bytes) -> np.ndarray:
@@ -92,34 +102,33 @@ PINK = (255, 45, 210)
 FAINT, LIT = .15, .5  # how bright a spot of the foil is where its sparkles begin to show over the card, and where they show fully
 
 
+def repeat(sheet) -> list[float] | None:
+    """How many millimetres down and across a foil with a small repeat is the same again."""
+    return [round(sheet.size / n / 10, 1) for n in sheet.again] if sheet.again != (1, 1) else None
+
+
 def shown(a: np.ndarray) -> np.ndarray:
     return (np.clip(a / 4, 0, 1) * 255).astype(np.uint8)
 
 
-def look(img: np.ndarray, scan=False) -> tuple[list, str, np.ndarray]:
-    """→ the best place on each sheet, where on the card the foil is (one of PLACES), and the card. scan: it's surely the right way up. (An e-Card in a
-    photo may not be: which way up a card is, is told by the older cards' frame.)"""
-    tries = []
-    for card in (img,) if scan else (img, img[::-1, ::-1]):
-        for name, (foil, but) in PLACES.items():
-            if card is not img and name != "e-card":
-                continue
-            area = np.zeros(CARD[::-1], np.float32)
-            area[foil[1]:foil[3], foil[0]:foil[2]] = 1
-            if but:
-                area[but[1]:but[3], but[0]:but[2]] = 0
-            tries.append((name, card, area))
-    matches, i = locate_in([(card, area) for _, card, area in tries], sheets)
-    if matches[0].on_foil < .9:
-        i = 0  # (nothing's found: it's shown as it was)
-    return matches, tries[i][0], np.ascontiguousarray(tries[i][1])
+def look(img: np.ndarray) -> tuple[list, str]:
+    """→ the best place on each sheet, and where on the card the foil is (one of PLACES)."""
+    areas = []
+    for foil, but in PLACES.values():
+        area = np.zeros(CARD[::-1], np.float32)
+        area[foil[1]:foil[3], foil[0]:foil[2]] = 1
+        if but:
+            area[but[1]:but[3], but[0]:but[2]] = 0
+        areas.append(area)
+    matches, i = locate_in([(img, area) for area in areas], sheets)
+    return matches, list(PLACES)[i if matches[0].on_foil >= .9 else 0]  # (nothing's found: the picture is shown)
 
 
 def find(data: bytes, scan=False) -> dict:
     started = time.time()
     img = cv2.cvtColor(cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB) if scan else read(data)
     with one_at_a_time:
-        matches, where, img = look(img, scan)
+        matches, where = look(img)
     (x0, y0, x1, y1), but = PLACES[where]
     card = cv2.resize(img, CARD, interpolation=cv2.INTER_AREA if img.shape[1] > CARD[0] else cv2.INTER_CUBIC)
     only = artwork(card) if where != "around" else None  # (a reverse holo's foil is around its artwork)
@@ -137,7 +146,7 @@ def find(data: bytes, scan=False) -> dict:
         glow = np.dstack([np.full(its.shape, v, np.uint8) for v in PINK] + [(lit * 255).astype(np.uint8)])  # only the sparkles: what's dark is see-through
         out.append({"sheet": m.sheet, "confidence": m.confidence, "onFoil": m.on_foil, "verdict": m.verdict, "match": m.score, "second": m.second, "standsOut": m.stands_out,
                     "sparkles": m.sparkles, "left": p.left / 10, "top": p.top / 10, "turn": p.turn, "mirrored": bool(p.mirrored), "wide": p.wide, "high": p.high,
-                    "size": sheet.size, "steps": sheet.steps, "card": corners((0, 0, w - 1, h - 1)), "window": corners((x0, y0, x1, y1)),
+                    "size": sheet.size, "steps": sheet.steps, "repeat": repeat(sheet), "card": corners((0, 0, w - 1, h - 1)), "window": corners((x0, y0, x1, y1)),
                     "joints": [{"down": j.down, "at": j.at / 10, "after": j.after, "jump": abs(j.jump), "left": j.place.left / 10, "top": j.place.top / 10,
                                 "card": corners((0, 0, w - 1, h - 1), j.place)} for j in m.joints], "piece": as_url(cut(piece)), "sparkles_only": as_url(glow)})
     return {"card": as_url(card), "art": as_url(cut(card)), "matches": out, "where": where, "seconds": time.time() - started, "device": device()}
@@ -229,21 +238,24 @@ MEANING = """What the numbers mean
 
 def report(what: str, matches: list, where: str) -> str:
     """The answer in words, and then the numbers behind it. The page's `outcome` tells the same cases apart."""
-    best, foil = matches[0], matches[0].sheet.capitalize()
+    best, called = matches[0], lambda m: m.sheet.replace("-", " ").title()
+    foil = called(best)
     if best.on_foil >= .9:
         spot = "exact spot found" if best.confidence >= .9 else "exact spot uncertain"
         said = f"{foil} foil ({percent(best.on_foil)} sure){', around the picture (a reverse holo)' if where == 'around' else ''}, {spot} ({percent(best.confidence)} sure)"
     elif best.confidence >= .2:
         said = f"possibly {foil} foil ({percent(best.on_foil)} sure). A sharper picture may settle it"
     else:
-        said = "no match with either foil. It may not be a holo, or the picture doesn't show its sparkles well"
+        said = "no match with any of the foils. It may not be a holo, may have another foil, or the picture doesn't show its sparkles well"
     lines = [f"{what}: {said}"]
     if best.on_foil >= .9 or best.confidence >= .2:
         p = best.place
         lines.append(f"  Best spot: {p.left / 10:.1f} mm across and {p.top / 10:.1f} mm down in the foil's repeating pattern, "
                      f"way round {p.turn} degrees{', mirrored' if p.mirrored else ''}")
+        if every := repeat(next(s for s in sheets if s.name == best.sheet)):
+            lines.append(f"  The pattern is the same again every {every[0]} mm down and {every[1]} mm across")
         lines += [f"  Joint: the pattern jumps {abs(j.jump):.1f} mm at {j.at / 10:.0f} mm from the card's {'left' if j.down else 'top'}" for j in best.joints]
-    lines += [f"  {m.sheet.capitalize():9} likeness {m.score:.2f}, runner-up {m.second:.2f}, above chance {m.stands_out:.1f}x, shared {m.sparkles:.0%}" for m in matches]
+    lines += [f"  {called(m):14} likeness {m.score:.2f}, runner-up {m.second:.2f}, above chance {m.stands_out:.1f}x, shared {m.sparkles:.0%}" for m in matches]
     return "\n".join(lines) + "\n"
 
 
@@ -254,7 +266,7 @@ def main():
         for what in asked:
             try:
                 img = read(Path(what).read_bytes()) if Path(what).is_file() else cv2.cvtColor(cv2.imdecode(np.frombuffer(scan_of(what), np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
-                print(report(what, *look(img)[:2]))
+                print(report(what, *look(img)))
                 found = True
             except Exception as err:
                 print(f"{what}: {err}\n")

@@ -5,13 +5,14 @@ import numpy as np
 
 SIZE = (600, 825)  # width, height that a card is looked at in
 # The corners of the artwork on most cards, on Trainers, on Rocket's Mewtwo (it's shorter), on the EX sets' cards (Ruby & Sapphire to Power Keepers)
-# and on their Trainers, and on e-Cards
+# and on their Trainers, on the Diamond & Pearl to Arceus cards, and on e-Cards
 LAYOUTS = {
     "card": [(64, 94), (538, 94), (538, 423), (64, 423)],
     "trainer": [(55, 187), (555, 187), (555, 462), (55, 462)],
     "short": [(64, 98), (533, 98), (533, 357), (64, 357)],
     "ex": [(44, 77), (556, 77), (556, 385), (44, 385)],
     "ex trainer": [(57, 117), (547, 117), (547, 400), (57, 400)],
+    "dp": [(44, 77), (556, 77), (556, 410), (44, 410)],
     "e-card": [(59, 174), (63, 159), (71, 144), (90, 124), (115, 114), (134, 101), (146, 98), (485, 98), (490, 100), (581, 100), (581, 402), (212, 402), (144, 399),
                (119, 393), (92, 378), (81, 367), (71, 353), (62, 330), (59, 302)],
 }
@@ -22,6 +23,7 @@ EX_BADGE = (16, 18, 20), (42, 44, 46)  # that of the EX sets is round too, at th
 SHARP = 8.  # an edge that's sharper than this counts as this
 NO_FRAME = 3.  # if the edges found are less sharp than this on average, it isn't the frame
 UNLIKELY = .5  # an e-Card's frame must fit this much better than the others: some of it lies along the EX sets'
+ENDS = range(376, 398), .85  # where the EX sets' artwork ends there's a line this much of its width or more. On the Diamond & Pearl to Arceus cards it goes on, some 25 lower
 COVERED = .88  # how sharp the frame's corner is beside the rest of it, if it isn't under a badge
 
 
@@ -77,6 +79,11 @@ def _innermost(edges, corners, sides) -> list[int]:
     return [-out[0], -out[1], out[2], out[3]]
 
 
+def _ends_early(edges) -> bool:
+    rows, most = ENDS
+    return max(float((edges[y - 1:y + 2, 150:540].max(0) > SHARP / 3).mean()) for y in rows) >= most
+
+
 def _badge(edges, place, ex=False) -> np.ndarray | None:
     """Where the evolution badge covers the artwork, if there is one: then the frame's corner isn't to be seen, but the badge's own edge is. ex: it's a card of the EX sets."""
     ys, xs = np.nonzero(place)
@@ -104,6 +111,8 @@ def artwork(card: np.ndarray) -> tuple[slice, slice, np.ndarray] | None:
     """card: a whole card → the rows and columns the artwork is in, and which spots of those are its. None if its frame can't be made out."""
     edges, best = _edges(cv2.resize(card, SIZE, interpolation=cv2.INTER_AREA)), None
     for name, corners in LAYOUTS.items():
+        if name == "dp" and _ends_early(edges):
+            continue
         sides = [0, 0, 0, 0]
         for _ in range(2):
             for side in range(4):

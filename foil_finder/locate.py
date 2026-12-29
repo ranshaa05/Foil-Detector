@@ -1,10 +1,10 @@
 """Finds where on the foil sheet a holo card was cut from.
 
 Wizards-era holos were printed on two foils that weren't made for Pokémon: Starlight (stars and streaks) and Cosmos (dots and discs). Each repeats
-the same small tile over and over, so the sparkles behind a card's Pokémon tell which piece of it the card has. Now and then two pieces of the pattern
-are joined, and it jumps there: then the card's other side is looked up by itself (joints()). A card's sparkles are compared
-with the sheet at every place, all four ways up and mirrored (some sets have the foil's other side showing). The comparing runs on the graphics
-card, through OpenCV's OpenCL (cv2.UMat); on a computer without one the same code runs on the processor.
+the same small tile over and over, as do the foils made for some later sets' reverse holos. So the sparkles behind a card's Pokémon tell which piece of
+it the card has. Now and then two pieces of the pattern are joined, and it jumps there: then the card's other side is looked up by itself (joints()).
+A card's sparkles are compared with the sheet at every place, all four ways up and mirrored (some sets have the foil's other side showing). The
+comparing runs on the graphics card, through OpenCV's OpenCL (cv2.UMat); on a computer without one the same code runs on the processor.
 
 Everything is in sheet pixels, 10 to a millimetre: a card is 630 by 880."""
 import json
@@ -18,8 +18,10 @@ import numpy as np
 SHEETS = Path(__file__).with_name("sheets")  # <name>.png, and sheets.json with how each repeats
 CARD = (630, 880)  # width, height
 WINDOW = (62, 99, 570, 451)  # the picture on a Wizards card: left, top, right, bottom
+LEAST = 4000  # pixels of foil to tell anything by
 EDGE = 40  # how much of the repeated tile is kept to the left of and above it
 STRETCH = [.985, 1., 1.015]  # scans aren't all cropped the same
+OTHER_SIZES, TINY = (.89, .95, 1.05, 1.11), 3.4  # (_chance) TINY: fitting 1.8 times as well as at those is what standing out 6.2 times is elsewhere
 # Where two pieces of the pattern are joined, a card fits the sheet on one side and not on the other. It's looked for in strips of this many pixels, this far
 # apart: less alike than UNLIKE on average on the one side, and more than FITS on the other
 STRIP, APART, UNLIKE, FITS = 48, 12, .14, .27
@@ -73,12 +75,17 @@ def evened(z: np.ndarray, ok: np.ndarray) -> np.ndarray:
 
 @dataclass
 class Sheet:
-    """picture repeats every `size` pixels both ways, and also `steps` times on the way: each time size/steps down and size/steps across."""
+    """picture repeats every `size` pixels both ways, and also `steps` times on the way: each time size/steps down and size/steps across. A foil with a
+    small repeat has it many times in its picture: again[0] times down and again[1] times across."""
     name: str
     picture: np.ndarray
     known: np.ndarray
     steps: int = 1
     turns: tuple = (0, 90, 180, 270)  # how cards can lie on it: Starlight's streaks always run across the card
+    again: tuple = (1, 1)
+    mirrors: bool = True  # its other side can be told from it
+    tiny: bool = False  # its repeat is so small that chance is measured at other sizes of it, not at other places (search)
+    within: tuple = ()  # the only part of a card that has it: left, top, right, bottom
     _spectra: tuple = field(default=None, repr=False)
     _wide: cv2.UMat = field(default=None, repr=False)
     _even: "Sheet" = field(default=None, repr=False)
@@ -92,11 +99,25 @@ class Sheet:
         """The search's tile: about half size, and a size the graphics card is quick with."""
         return cv2.getOptimalDFTSize(self.size // 2)
 
+    def repeats(self) -> list[tuple[float, float]]:
+        """How far down and across the same spot is found again, as shares of its size (the first: itself)."""
+        down, across = self.again
+        return [((i / self.steps + y / down) % 1, (i / self.steps + x / across) % 1) for i in range(self.steps) for y in range(down) for x in range(across)]
+
+    def where(self, ok: np.ndarray) -> np.ndarray:
+        """What's known of a card, where it can have this foil."""
+        if not self.within:
+            return ok
+        left, top, right, bottom = self.within
+        out = np.zeros_like(ok)
+        out[top:bottom, left:right] = ok[top:bottom, left:right]
+        return out
+
     def evened(self) -> "Sheet":
         """The same sheet, for a card's evened() sparkles."""
         if self._even is None:
             n, three = self.size, np.tile(self.picture.astype(np.float32), (3, 3))  # (as it repeats)
-            self._even = Sheet(self.name, evened(three, np.ones_like(three))[n:2 * n, n:2 * n].copy(), self.known, self.steps, self.turns)
+            self._even = Sheet(self.name, evened(three, np.ones_like(three))[n:2 * n, n:2 * n].copy(), self.known, self.steps, self.turns, self.again, self.mirrors, self.tiny, self.within)
         return self._even
 
     def spectra(self):
@@ -208,8 +229,19 @@ def spectrum(a: np.ndarray) -> cv2.UMat:
     return cv2.dft(cv2.UMat(np.ascontiguousarray(a, np.float32)), flags=cv2.DFT_COMPLEX_OUTPUT)
 
 
-def search(z: np.ndarray, ok: np.ndarray, sheet: Sheet, stretches=tuple(STRETCH)) -> Match:
+def _chance(z: np.ndarray, ok: np.ndarray, sheet: Sheet, score: float) -> float:
+    """The usual chance likeness of a card to a foil with a tiny repeat. That's alike at so many places that they don't tell. But a drawing or a frame that
+    happens to look like it fits it as well at other sizes, and its foil only at its own: 2.4 times as well or more on ten cards with it, among them a
+    picture of 172 by 240, and 1.4 at the most on 19 without."""
+    elsewhere = .05 if score < .08 else sum(search(z, ok, sheet, (size,), False).score for size in OTHER_SIZES) / len(OTHER_SIZES)
+    return max(elsewhere, .03) / TINY
+
+
+def search(z: np.ndarray, ok: np.ndarray, sheet: Sheet, stretches=tuple(STRETCH), measured=True) -> Match:
     """The best place for a card's sparkles on a sheet: how alike they are at every one, by way of their spectra."""
+    ok = sheet.where(ok)
+    if ok.sum() < LEAST:
+        return Match(sheet.name, Place(0, 0), 0, 0, 0)
     n, (fm, fk, fmm), tries = sheet.n, sheet.spectra(), []
     per = sheet.size / n  # sheet pixels to a pixel of the search
     slid = lambda a, b: cv2.dft(cv2.mulSpectrums(a, b, 0, conjB=True), flags=cv2.DFT_INVERSE | cv2.DFT_REAL_OUTPUT | cv2.DFT_SCALE)
@@ -218,7 +250,7 @@ def search(z: np.ndarray, ok: np.ndarray, sheet: Sheet, stretches=tuple(STRETCH)
         shape = (round(CARD[0] / per * stretch), round(CARD[1] / per * stretch))
         k = (cv2.resize(ok, shape, interpolation=cv2.INTER_AREA) > .9).astype(np.float32)
         s = cv2.resize(z, shape, interpolation=cv2.INTER_AREA) * k
-        for mirrored in (False, True):
+        for mirrored in (False, True)[:1 + sheet.mirrors]:
             for turn in sheet.turns:
                 a, b = _laid(s, turn, mirrored), _laid(k, turn, mirrored)
                 fa, fb, faa = (spectrum(_folded(x, n)) for x in (a, b, a * a))
@@ -229,18 +261,22 @@ def search(z: np.ndarray, ok: np.ndarray, sheet: Sheet, stretches=tuple(STRETCH)
                 q[count.get() < .5 * k.sum()] = 0
                 y, x = divmod(int(q.argmax()), n)
                 other = q.copy()
-                for i in range(sheet.steps):  # (the same place again, where the tile repeats)
-                    d = i * n / sheet.steps
-                    other[np.ix_((np.arange(-9, 10) + y + round(d)) % n, (np.arange(-9, 10) + x + round(d)) % n)] = 0
+                for down, across in sheet.repeats():  # (the same place again, where the tile repeats)
+                    other[np.ix_((np.arange(-9, 10) + y + round(down * n)) % n, (np.arange(-9, 10) + x + round(across * n)) % n)] = 0
                 tries.append((float(q.max()), float(other.max()), float(q.std()), x * per, y * per, turn, mirrored, stretch))
     tries.sort(reverse=True)
     score, second, spread, x, y, turn, mirrored, stretch = tries[0]
     second = max([second] + [t[0] for t in tries[1:] if (t[5], t[6]) != (turn, mirrored)])
+    if sheet.tiny and measured:
+        spread = _chance(z, ok, sheet, score)
     return Match(sheet.name, Place(x, y, turn, mirrored, stretch, stretch), score, second, score / max(spread, 1e-6))
 
 
 def refine(z: np.ndarray, ok: np.ndarray, sheet: Sheet, m: Match) -> Match:
     """The same at full size, to half a pixel and to a tenth of a percent of stretch."""
+    ok = sheet.where(ok)
+    if ok.sum() < LEAST:
+        return m
     ys, xs = np.nonzero(ok)
     y0, y1, x0, x1 = (int(v) for v in (ys.min(), ys.max() + 1, xs.min(), xs.max() + 1))
     zz, kk = z[y0:y1, x0:x1], (ok[y0:y1, x0:x1] > 0).astype(np.uint8)
@@ -287,10 +323,10 @@ def _jump(a: Place, b: Place, at, sheet: Sheet, down: bool) -> tuple[float, floa
     """How far the pattern jumps from a to b across a joint, and along it. at: a spot of the card."""
     (x, y), (u, v) = a.to_sheet(*at), b.to_sheet(*at)
     far, best = lambda d: (d + sheet.size / 2) % sheet.size - sheet.size / 2, None
-    for i in range(sheet.steps):  # (where the tile repeats it's the same)
-        d = far(u - x + i * sheet.size / sheet.steps), far(v - y + i * sheet.size / sheet.steps)
+    for lower, further in sheet.repeats():  # (where the tile repeats it's the same)
+        d = far(u - x + further * sheet.size), far(v - y + lower * sheet.size)
         across, along = d if down == (a.turn in (0, 180)) else d[::-1]
-        if best is None or abs(along) < abs(best[1]) - 3:
+        if best is None or abs(along) < abs(best[1]) - 3 or (abs(along) < abs(best[1]) + 1 and abs(across) < abs(best[0]) - 3):
             best = across, along
     return best
 
@@ -299,6 +335,7 @@ def joints(z: np.ndarray, ok: np.ndarray, sheet: Sheet, m: Match, find=search, t
     """The same match, with the joints there are on the card. find, tune: what search() and refine() are done with."""
     if m.on_foil < .5:
         return m
+    ok = sheet.where(ok)
     found, there = [], sheet.piece(m.place)
     before = ncc(z, there, ok)
     while len(found) < most:
@@ -351,7 +388,8 @@ def load_sheets() -> list[Sheet]:
     out = []
     for name, about in json.loads((SHEETS / "sheets.json").read_text(encoding="utf-8")).items():
         a = np.asarray(cv2.imdecode(np.frombuffer((SHEETS / f"{name}.png").read_bytes(), np.uint8), cv2.IMREAD_GRAYSCALE)).astype(np.float32)
-        out.append(Sheet(name, a / 255 * about["brightest"], np.ones_like(a), about["steps"], tuple(about.get("turns", (0, 90, 180, 270)))))
+        out.append(Sheet(name, a / 255 * about["brightest"], np.ones_like(a), about["steps"], tuple(about.get("turns", (0, 90, 180, 270))),
+                         tuple(about.get("again", (1, 1))), about.get("mirrors", True), about.get("tiny", False), tuple(about.get("within", ()))))
     return out
 
 
