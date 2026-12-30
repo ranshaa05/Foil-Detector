@@ -28,6 +28,7 @@ import numpy as np
 from foil_finder.artwork import artwork
 from foil_finder.crop import card_in
 from foil_finder.locate import CARD, WINDOW, device, load_sheets, locate_in
+from foil_finder.stamp import Stamp, stamp_on
 
 PORT = int(os.environ.get("FOIL_FINDER_PORT", "3210"))
 PAGE = Path(__file__).with_name("page.html")
@@ -111,24 +112,26 @@ def shown(a: np.ndarray) -> np.ndarray:
     return (np.clip(a / 4, 0, 1) * 255).astype(np.uint8)
 
 
-def look(img: np.ndarray) -> tuple[list, str]:
-    """→ the best place on each sheet, and where on the card the foil is (one of PLACES)."""
-    areas = []
+def look(img: np.ndarray) -> tuple[list, str, Stamp | None]:
+    """→ the best place on each sheet, where on the card the foil is (one of PLACES), and the stamp whose holo pattern it has too, if any (then it's a reverse holo)."""
+    areas, stamp = [], stamp_on(img)
     for foil, but in PLACES.values():
         area = np.zeros(CARD[::-1], np.float32)
         area[foil[1]:foil[3], foil[0]:foil[2]] = 1
         if but:
             area[but[1]:but[3], but[0]:but[2]] = 0
+        if stamp:  # (it's printed over the foil)
+            area[stamp.rows, stamp.columns] = 0
         areas.append(area)
     matches, i = locate_in([(img, area) for area in areas], sheets)
-    return matches, list(PLACES)[i if matches[0].on_foil >= .9 else 0]  # (nothing's found: the picture is shown)
+    return matches, list(PLACES)[i if matches[0].on_foil >= .9 else 0], stamp  # (nothing's found: the picture is shown)
 
 
 def find(data: bytes, scan=False) -> dict:
     started = time.time()
     img = cv2.cvtColor(cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB) if scan else read(data)
     with one_at_a_time:
-        matches, where = look(img)
+        matches, where, stamp = look(img)
     (x0, y0, x1, y1), but = PLACES[where]
     card = cv2.resize(img, CARD, interpolation=cv2.INTER_AREA if img.shape[1] > CARD[0] else cv2.INTER_CUBIC)
     only = artwork(card) if where != "around" else None  # (a reverse holo's foil is around its artwork)
@@ -142,14 +145,17 @@ def find(data: bytes, scan=False) -> dict:
         piece = shown(sheet.piece(p, joints=m.joints))
         if but:
             piece[but[1]:but[3], but[0]:but[2]] = 0
-        lit = np.clip((piece[rows, columns] / 255 - FAINT) / (LIT - FAINT), 0, 1) * its
+        over = piece.copy()
+        if stamp:
+            over[stamp.rows, stamp.columns] = 0
+        lit = np.clip((over[rows, columns] / 255 - FAINT) / (LIT - FAINT), 0, 1) * its
         glow = np.dstack([np.full(its.shape, v, np.uint8) for v in PINK] + [(lit * 255).astype(np.uint8)])  # only the sparkles: what's dark is see-through
         out.append({"sheet": m.sheet, "confidence": m.confidence, "onFoil": m.on_foil, "verdict": m.verdict, "match": m.score, "second": m.second, "standsOut": m.stands_out,
                     "sparkles": m.sparkles, "left": p.left / 10, "top": p.top / 10, "turn": p.turn, "mirrored": bool(p.mirrored), "wide": p.wide, "high": p.high,
                     "size": sheet.size, "steps": sheet.steps, "repeat": repeat(sheet), "card": corners((0, 0, w - 1, h - 1)), "window": corners((x0, y0, x1, y1)),
                     "joints": [{"down": j.down, "at": j.at / 10, "after": j.after, "jump": abs(j.jump), "left": j.place.left / 10, "top": j.place.top / 10,
                                 "card": corners((0, 0, w - 1, h - 1), j.place)} for j in m.joints], "piece": as_url(cut(piece)), "sparkles_only": as_url(glow)})
-    return {"card": as_url(card), "art": as_url(cut(card)), "matches": out, "where": where, "seconds": time.time() - started, "device": device()}
+    return {"card": as_url(card), "art": as_url(cut(card)), "matches": out, "where": where, "stamp": {"set": stamp.set, "language": stamp.language, "score": stamp.score} if stamp else None, "seconds": time.time() - started, "device": device()}
 
 
 def keep(data: bytes) -> dict:
@@ -236,7 +242,7 @@ MEANING = """What the numbers mean
   Shared        how many of the card's bright spots are on the foil too. More than half are even on a wrong foil, so it isn't used for the answer"""
 
 
-def report(what: str, matches: list, where: str) -> str:
+def report(what: str, matches: list, where: str, stamp: Stamp | None = None) -> str:
     """The answer in words, and then the numbers behind it. The page's `outcome` tells the same cases apart."""
     best, called = matches[0], lambda m: m.sheet.replace("-", " ").title()
     foil = called(best)
@@ -247,6 +253,10 @@ def report(what: str, matches: list, where: str) -> str:
         said = f"possibly {foil} foil ({percent(best.on_foil)} sure). A sharper picture may settle it"
     else:
         said = "no match with any of the foils. It may not be a holo, may have another foil, or the picture doesn't show its sparkles well"
+        if stamp:  # (it tells the set, but only the pattern tells the foil)
+            said = "its foil isn't recognised. It may have another foil, or the picture doesn't show its sparkles well"
+    if stamp:
+        said = f"{stamp.set} reverse holo, by the holo pattern of its stamp ({stamp.score:.2f} alike); {said}"
     lines = [f"{what}: {said}"]
     if best.on_foil >= .9 or best.confidence >= .2:
         p = best.place

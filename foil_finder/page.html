@@ -202,16 +202,21 @@ async function drawWhole(canvas, m, picture, known, places, chosen) {
 }
 // What a match comes down to: 'spot' (the foil and the place on it are known), 'foil' (only the foil is), 'maybe' or 'none'. The command line says the same
 const outcome = m => (m.onFoil >= .9 ? (m.confidence >= .9 ? 'spot' : 'foil') : m.confidence >= .2 ? 'maybe' : 'none');
-function answer(m, id, around) {
+function answer(m, id, around, stamp) {
   const foil = names[m.sheet] || m.sheet, look = looks[m.sheet] ? ` (${looks[m.sheet]})` : '', where = around ? " It's a reverse holo: its foil is around the picture, not in it." : '';
   const again = m.repeat ? ` The pattern repeats every ${m.repeat[0]} mm down and ${m.repeat[1]} mm across, so any of those spots looks the same.` : '';
   const retry = id ? "Its scan may not show the sparkles well: try a photo of the card." : 'Try a sharper photo, taken from straight above and without glare.';
-  return {
+  const [headline, why] = {
     spot: [`${foil} foil, exact spot found`, `This card's sparkles line up with one spot on the ${foil} foil${look}. ${m.repeat ? again.trim() : 'No other spot fits as well.'}${where}`],
     foil: [`${foil} foil, exact spot uncertain`, `This card's sparkles are from the ${foil} foil${look}, but another spot on it fits almost as well. The best one is shown below.${again}${where}`],
     maybe: [`Possibly ${foil} foil`, `Some of the sparkles line up with the ${foil} foil${look}, but not enough to be sure. ${retry}`],
     none: ['No match with any of the foils', `Neither the picture on this card nor what's around it matches a foil I know: ${Object.values(names).join(', ').replace(/, (?=[^,]*$)/, ' or ')}. ${id ? "The card may not be a holo, it may have another foil, or its scan doesn't show the sparkles well: try a photo of the card." : `The card may not be a holo, it may have another foil, or the sparkles can't be seen well enough. ${retry}`}`],
   }[outcome(m)];
+  if (!stamp) return [headline, why];
+  // some reverse holos have the very foil that ordinary holos have: the holo pattern of the stamp on their picture tells them apart. It never says which foil a card has
+  const says = `The stamp at the bottom right of its picture has the holo pattern of ${stamp.set}'s reverse holos.`;
+  if (outcome(m) === 'none') return [`${stamp.set} reverse holo, foil not recognised`, `${says} Its sparkles don't match a foil I know, or can't be seen well enough. ${retry}`];
+  return [`${stamp.set} reverse holo: ${headline[0] === 'P' ? headline.replace('Possibly', 'possibly') : headline}`, `${says} ${why}`];
 }
 // Next to our picture of the foil: which way up it was made, and which side is its front, isn't known. So no way round is called the right one
 const lies = m => `${m.turn}°${m.mirrored ? ', mirrored' : ''}`;
@@ -251,7 +256,7 @@ function show(name, got, id) {
   const about = make('div'), tabs = make('div', { className: 'tabs' }), possible = got.matches.filter((m, i) => !i || outcome(m) !== 'none');
   const pick = m => {
     [...tabs.children].forEach((b, i) => { b.ariaPressed = String(possible[i] === m); });
-    const foil = names[m.sheet] || m.sheet, found = outcome(m), [headline, why] = answer(m, id, got.where === 'around');
+    const foil = names[m.sheet] || m.sheet, found = outcome(m), [headline, why] = answer(m, id, got.where === 'around', got.stamp);
     const meter = (label, v) => { const i = make('i'); i.style.cssText = `width:${v * 100}%;background:${color(v)}`; return [make('span', { textContent: label }), make('div', { className: 'bar' }, i), make('b', { textContent: `${percent(v)} sure` })]; };
     const top = make('div', { className: 'panel top' }, make('img', { src: got.card, alt: name, title: 'The card, as it was cut out' }), make('div', {}, make('p', { className: 'name', textContent: name }), make('h2', { className: 'answer', textContent: headline }), make('p', { className: 'why', textContent: why })));
     if (found === 'none') return about.replaceChildren(top, numbers(got, m)); // (its best place would mean nothing)
