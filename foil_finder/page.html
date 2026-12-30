@@ -214,9 +214,9 @@ function answer(m, id, around, stamp) {
   }[outcome(m)];
   if (!stamp) return [headline, why];
   // some reverse holos have the very foil that ordinary holos have: the holo pattern of the stamp on their picture tells them apart. It never says which foil a card has
-  const says = `The stamp at the bottom right of its picture has the holo pattern of ${stamp.set}'s reverse holos.`;
-  if (outcome(m) === 'none') return [`${stamp.set} reverse holo, foil not recognised`, `${says} Its sparkles don't match a foil I know, or can't be seen well enough. ${retry}`];
-  return [`${stamp.set} reverse holo: ${headline[0] === 'P' ? headline.replace('Possibly', 'possibly') : headline}`, `${says} ${why}`];
+  const says = `The stamp at the bottom right of its picture has the holo pattern of ${stamp.title} reverse holos.`;
+  if (outcome(m) === 'none') return [`${stamp.title} reverse holo, foil not recognised`, `${says} Its sparkles don't match a foil I know, or can't be seen well enough. ${retry}`];
+  return [`${stamp.title} reverse holo: ${headline[0] === 'P' ? headline.replace('Possibly', 'possibly') : headline}`, `${says} ${why}`];
 }
 // Next to our picture of the foil: which way up it was made, and which side is its front, isn't known. So no way round is called the right one
 const lies = m => `${m.turn}°${m.mirrored ? ', mirrored' : ''}`;

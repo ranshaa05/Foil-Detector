@@ -14,6 +14,7 @@ import numpy as np
 from foil_finder.locate import CARD, SHEETS, evened, sparkles
 
 SETS = {"legend-maker": "Legend Maker"}
+LANGUAGES = {"fr": "French", "de": "German", "es": "Spanish", "it": "Italian", "pt": "Portuguese"}  # what a card's is called. English isn't said
 BRIGHTEST = 3  # how strong the sparkles are where a sheet is white
 WHERE = (320, 290, 615, 640)  # left, top, right, bottom of where on the card a stamp can be: at the picture's bottom right, which is lower on energy cards
 SIZES = [.92, .96, 1., 1.04, 1.08]  # scans aren't all cropped the same
@@ -28,6 +29,11 @@ class Stamp:
     language: str
     box: tuple[int, int, int, int]  # left, top, right, bottom on a card of CARD's size, with its frame
     score: float  # how alike, 0-1
+
+    @property
+    def title(self) -> str:
+        """The set, with the card's language before it unless that's English."""
+        return f"{LANGUAGES[self.language]} {self.set}" if self.language != "en" else self.set
 
     @property
     def rows(self) -> slice:

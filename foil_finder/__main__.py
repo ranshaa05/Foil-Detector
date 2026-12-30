@@ -155,7 +155,7 @@ def find(data: bytes, scan=False) -> dict:
                     "size": sheet.size, "steps": sheet.steps, "repeat": repeat(sheet), "card": corners((0, 0, w - 1, h - 1)), "window": corners((x0, y0, x1, y1)),
                     "joints": [{"down": j.down, "at": j.at / 10, "after": j.after, "jump": abs(j.jump), "left": j.place.left / 10, "top": j.place.top / 10,
                                 "card": corners((0, 0, w - 1, h - 1), j.place)} for j in m.joints], "piece": as_url(cut(piece)), "sparkles_only": as_url(glow)})
-    return {"card": as_url(card), "art": as_url(cut(card)), "matches": out, "where": where, "stamp": {"set": stamp.set, "language": stamp.language, "score": stamp.score} if stamp else None, "seconds": time.time() - started, "device": device()}
+    return {"card": as_url(card), "art": as_url(cut(card)), "matches": out, "where": where, "stamp": {"title": stamp.title, "set": stamp.set, "language": stamp.language, "score": stamp.score} if stamp else None, "seconds": time.time() - started, "device": device()}
 
 
 def keep(data: bytes) -> dict:
@@ -256,7 +256,7 @@ def report(what: str, matches: list, where: str, stamp: Stamp | None = None) -> 
         if stamp:  # (it tells the set, but only the pattern tells the foil)
             said = "its foil isn't recognised. It may have another foil, or the picture doesn't show its sparkles well"
     if stamp:
-        said = f"{stamp.set} reverse holo, by the holo pattern of its stamp ({stamp.score:.2f} alike); {said}"
+        said = f"{stamp.title} reverse holo, by the holo pattern of its stamp ({stamp.score:.2f} alike); {said}"
     lines = [f"{what}: {said}"]
     if best.on_foil >= .9 or best.confidence >= .2:
         p = best.place
